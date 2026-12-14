@@ -2,9 +2,14 @@
 
 # monero-prism
 
-A modern, minimal, **zero-JavaScript** Monero block explorer in Rust. It talks
-only to your `monerod` over RPC, never reads LMDB, holds no keys, stores nothing
-on disk, and ships as a tiny static binary on `scratch`.
+**A full Monero block explorer in a 1.69 MB download.** That's the compressed
+size of our local `linux/amd64` build of `0.1.0-alpha.2`. Even unpacked, it's
+just **3.35 MB**.
+The entire image is one static Rust binary on `scratch`, including the UI.
+
+Prism serves **zero JavaScript** and needs no database of its own. It talks
+only to your `monerod` over RPC, never reads LMDB, holds no keys, and stores
+nothing on disk.
 
 Built for self-hosters and Monero Suite deployments that want a hardened
 explorer which is also safe to expose publicly or as a Tor onion service.
