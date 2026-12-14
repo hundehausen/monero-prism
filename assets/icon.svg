@@ -1,4 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#c026d3"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="26" font-weight="600" fill="#ffffff">MP</text>
+  <rect width="64" height="64" rx="14" fill="#141416"/>
+  <path d="M31 15 L18 46 L47 46 Z" fill="none" stroke="#f4f4f5" stroke-width="3.2" stroke-linejoin="round"/>
+  <path d="M7 31 H27.5" stroke="#f4f4f5" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M33.5 29.5 L55 21.5" stroke="#ff8533" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M34 32 L55 32" stroke="#ff8533" stroke-width="3.2" stroke-linecap="round" opacity=".8"/>
+  <path d="M34 34.5 L55 42.5" stroke="#ff8533" stroke-width="3.2" stroke-linecap="round" opacity=".55"/>
 </svg>

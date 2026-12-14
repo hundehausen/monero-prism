@@ -1,0 +1,28 @@
+# syntax=docker/dockerfile:1
+
+FROM rust:1.88-alpine AS builder
+
+RUN apk add --no-cache build-base musl-dev
+
+WORKDIR /build
+
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+COPY static ./static
+COPY assets ./assets
+
+RUN cargo build --release --locked --bin monero-prism
+
+FROM scratch
+
+COPY --from=builder /build/target/release/monero-prism /monero-prism
+
+USER 65532:65532
+EXPOSE 8081
+
+# Bind to all interfaces inside the container. Publish it on localhost in
+# production and put a TLS reverse proxy (or Tor) in front of it.
+ENV MONERO_PRISM_BIND=0.0.0.0:8081
+
+ENTRYPOINT ["/monero-prism"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD ["/monero-prism", "healthcheck"]

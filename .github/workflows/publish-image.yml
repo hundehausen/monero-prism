@@ -1,0 +1,63 @@
+name: Publish container image
+
+on:
+  push:
+    tags:
+      - '[0-9]*.[0-9]*.[0-9]*'
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    if: github.event.deleted == false
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate SemVer tag
+        id: release
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          number='(0|[1-9][0-9]*)'
+          pre="($number|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)"
+          build='[0-9A-Za-z-]+'
+          semver="^$number\.$number\.$number(-$pre(\.$pre)*)?(\+$build(\.$build)*)?$"
+          if [[ ! $version =~ $semver ]]; then
+            echo "Skipping non-SemVer tag: $GITHUB_REF_NAME"
+            exit 0
+          fi
+
+          # Docker tags cannot contain the SemVer build separator.
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}:${version/+/_}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        if: steps.release.outputs.image
+        with:
+          persist-credentials: false
+
+      - name: Build image
+        if: steps.release.outputs.image
+        env:
+          IMAGE: ${{ steps.release.outputs.image }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          docker build --tag "$IMAGE" \
+            --label "org.opencontainers.image.title=monero-prism" \
+            --label "org.opencontainers.image.description=A minimal, zero-JavaScript, privacy-first Monero block explorer" \
+            --label "org.opencontainers.image.licenses=MIT" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.created=$(date -u +%FT%TZ)" \
+            .
+
+      - name: Publish to GitHub Container Registry
+        if: steps.release.outputs.image
+        env:
+          IMAGE: ${{ steps.release.outputs.image }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE"
