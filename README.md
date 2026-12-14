@@ -2,9 +2,7 @@
 
 # monero-prism
 
-**A full Monero block explorer in a 1.69 MB download.** That's the compressed
-size of our local `linux/amd64` build of `0.1.0-alpha.2`. Even unpacked, it's
-just **3.35 MB**.
+**A full Monero block explorer in a 1.97 MB download.**
 The entire image is one static Rust binary on `scratch`, including the UI.
 
 Prism serves **zero JavaScript** and needs no database of its own. It talks
@@ -105,7 +103,7 @@ Open <http://127.0.0.1:8082/>.
 
 For a daemon on the Docker host, either use `--network host` and bind
 `127.0.0.1:8082`, or point at the host/LAN address from inside the container.
-The image is `scratch` with a single static binary (~1.6 MB on amd64), runs as
+The image is `scratch` with a single static binary, runs as
 UID/GID `65532`, needs no writable filesystem, and has a built-in `HEALTHCHECK`
 implemented by the binary itself (`monero-prism healthcheck`). Docker checks
 process liveness at `/live`. Use `/health` for daemon readiness.

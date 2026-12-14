@@ -127,7 +127,7 @@ async fn router_errors_health_and_form_limits() {
     ))
     .await;
     let disabled = serve(build_router(state(daemon.clone(), true))).await;
-    let client = reqwest::Client::new();
+    let client = rpc::http_client_builder().build().unwrap();
     for (path, status) in [
         ("/live", 200),
         ("/health", 503),
@@ -279,7 +279,7 @@ async fn numeric_hash_and_nonempty_alt_block_response() {
     assert_eq!(alt.blocks[0].hash, hash);
     assert_eq!(chain::search(&app, &hash).await.unwrap().unwrap().id, hash);
     let base = serve(build_router(app)).await;
-    let client = reqwest::Client::new();
+    let client = rpc::http_client_builder().build().unwrap();
     let html = client
         .get(format!("{base}/block/{hash}"))
         .send()
