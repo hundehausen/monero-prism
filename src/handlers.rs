@@ -69,11 +69,19 @@ fn bad_page(state: &AppState, title: &str, message: &str) -> design::HtmlPage {
     )
 }
 
-fn network_name_opt(state: &AppState) -> Option<String> {
-    state
-        .cache
-        .get::<crate::rpc::GetInfo>("info")
-        .map(|info| chain::network_name(&info))
+async fn node(state: &AppState, info: &crate::rpc::GetInfo) -> design::Node {
+    design::Node {
+        name: chain::network_name(info),
+        restricted: info.restricted,
+        extra: state.rpc.probe_extra().await,
+        offline: info.offline,
+        synced: info.synchronized && !info.busy_syncing,
+    }
+}
+
+async fn current_node(state: &AppState) -> Option<design::Node> {
+    let info = state.rpc.get_info().await.ok()?;
+    Some(node(state, &info).await)
 }
 
 fn text_response(
@@ -108,9 +116,10 @@ pub async fn icon_svg() -> Response {
 }
 
 async fn home_impl(state: AppState, page: u64) -> Response {
-    let (net_res, blocks_res) = tokio::join!(
+    let (net_res, blocks_res, hashes) = tokio::join!(
         chain::network_view(&state),
-        chain::blocks_page(&state, page)
+        chain::blocks_page(&state, page),
+        state.rpc.get_pool_hashes()
     );
     let net = match net_res {
         Ok(n) => n,
@@ -123,7 +132,7 @@ async fn home_impl(state: AppState, page: u64) -> Response {
                 StatusCode::NOT_FOUND,
                 "No blocks here",
                 "This page is beyond the oldest block on the chain.",
-                Some(&net.network),
+                Some(design::Node::from(&net)),
                 !state.cfg.disable_tools,
             )
             .into_response();
@@ -133,6 +142,7 @@ async fn home_impl(state: AppState, page: u64) -> Response {
     design::home_page(
         &net,
         &blocks,
+        hashes.as_deref().map(Vec::as_slice).unwrap_or_default(),
         page,
         prev_page,
         next_page,
@@ -187,7 +197,7 @@ pub async fn page_block(State(state): State<AppState>, Path(id): Path<String>) -
         Ok(i) => i,
         Err(e) => return rpc_error_page(&state, &e).into_response(),
     };
-    let network = chain::network_name(&info);
+    let network = node(&state, &info).await;
     let view = match chain::block_view(&state, block_ref).await {
         Ok(v) => v,
         Err(e) => {
@@ -197,14 +207,14 @@ pub async fn page_block(State(state): State<AppState>, Path(id): Path<String>) -
                     StatusCode::NOT_FOUND,
                     "Block not found",
                     "No block with that height or hash exists on this node.",
-                    Some(&network),
+                    Some(network),
                     !state.cfg.disable_tools,
                 );
             }
             return page.into_response();
         }
     };
-    design::block_page(&view, Some(&network), !state.cfg.disable_tools).into_response()
+    design::block_page(&view, Some(network), !state.cfg.disable_tools).into_response()
 }
 
 pub async fn page_block_raw(State(state): State<AppState>, Path(id): Path<String>) -> Response {
@@ -241,19 +251,16 @@ pub async fn page_tx(State(state): State<AppState>, Path(hash): Path<String>) ->
         Ok(h) => h,
         Err(msg) => return bad_page(&state, "Invalid transaction", &msg).into_response(),
     };
-    let info = state.rpc.get_info().await.ok();
-    let network = info.as_ref().map(|i| chain::network_name(i));
+    let network = current_node(&state).await;
     match chain::tx_detail(&state, &h).await {
-        Ok(detail) => {
-            design::tx_page(&detail, network.as_deref(), !state.cfg.disable_tools).into_response()
-        }
+        Ok(detail) => design::tx_page(&detail, network, !state.cfg.disable_tools).into_response(),
         Err(e) => {
             if matches!(e, RpcError::NotFound) {
                 design::error_page(
                     StatusCode::NOT_FOUND,
                     "Transaction not found",
                     "No transaction with that hash was found in the chain or mempool on this node.",
-                    network.as_deref(),
+                    network,
                     !state.cfg.disable_tools,
                 )
                 .into_response()
@@ -297,20 +304,17 @@ pub async fn page_mempool(
     let sort = q.get("sort").map(|s| s.as_str()).unwrap_or("fee_rate");
     let order = q.get("order").map(|s| s.as_str()).unwrap_or("desc");
     let filter = q.get("q").map(|s| s.as_str()).unwrap_or("");
-    let info = state.rpc.get_info().await.ok();
-    let network = info.as_ref().map(|i| chain::network_name(i));
+    let network = current_node(&state).await;
     match chain::mempool_view(&state, sort, order, filter).await {
-        Ok(view) => design::mempool_page(&view, network.as_deref(), !state.cfg.disable_tools)
-            .into_response(),
+        Ok(view) => design::mempool_page(&view, network, !state.cfg.disable_tools).into_response(),
         Err(e) => rpc_error_page(&state, &e).into_response(),
     }
 }
 
 pub async fn page_altblocks(State(state): State<AppState>) -> Response {
-    let info = state.rpc.get_info().await.ok();
-    let network = info.as_ref().map(|i| chain::network_name(i));
+    let network = current_node(&state).await;
     let view = chain::altblocks_view(&state).await;
-    design::altblocks_page(&view, network.as_deref(), !state.cfg.disable_tools).into_response()
+    design::altblocks_page(&view, network, !state.cfg.disable_tools).into_response()
 }
 
 pub async fn page_search(
@@ -346,28 +350,17 @@ pub async fn page_tools(
     State(state): State<AppState>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    let info = state.rpc.get_info().await.ok();
-    let network = info.as_ref().map(|i| chain::network_name(i));
+    let network = current_node(&state).await;
     let prefill = q
         .get("tx")
         .map(|s| s.trim())
         .filter(|s| valid_hash(s))
         .map(|s| s.to_ascii_lowercase());
-    design::tools_page(network.as_deref(), prefill.as_deref()).into_response()
+    design::tools_page(network, prefill.as_deref()).into_response()
 }
 
 pub async fn page_api_docs(State(state): State<AppState>) -> Response {
-    let info = state.rpc.get_info().await.ok();
-    let network = info.as_ref().map(|i| chain::network_name(i));
-    let restricted = info.as_ref().map(|i| i.restricted);
-    let extra = state.rpc.probe_extra().await;
-    design::api_docs_page(
-        network.as_deref(),
-        restricted,
-        extra,
-        !state.cfg.disable_tools,
-    )
-    .into_response()
+    design::api_docs_page(current_node(&state).await, !state.cfg.disable_tools).into_response()
 }
 
 pub async fn not_found(State(state): State<AppState>) -> design::HtmlPage {
@@ -408,7 +401,7 @@ fn form_rejection_page(state: &AppState, status: StatusCode, message: &str) -> d
         },
         "Could not read form",
         message,
-        network_name_opt(state).as_deref(),
+        None,
         !state.cfg.disable_tools,
     )
 }
@@ -430,7 +423,7 @@ async fn decode_outputs_inner(
         .await
         .map_err(|e| rpc_error_page(state, &e))?;
     let expected = chain::daemon_network(&info);
-    let network = chain::network_name(&info);
+    let network = node(state, &info).await;
     let rpc_tx = state
         .rpc
         .get_tx(&tx_hash)
@@ -441,7 +434,7 @@ async fn decode_outputs_inner(
             StatusCode::SERVICE_UNAVAILABLE,
             "Could not decode outputs",
             &m,
-            Some(&network),
+            Some(network.clone()),
             !state.cfg.disable_tools,
         )
     })?;
@@ -451,7 +444,7 @@ async fn decode_outputs_inner(
     result.block_height = rpc_tx.block_height;
     result.confirmations = rpc_tx.confirmations;
     result.double_spend_seen = rpc_tx.double_spend_seen.unwrap_or(false);
-    Ok(design::decode_result_page(&result, Some(&network)))
+    Ok(design::decode_result_page(&result, Some(network)))
 }
 
 pub async fn post_decode_outputs(
@@ -493,7 +486,7 @@ async fn prove_payment_inner(
         .await
         .map_err(|e| rpc_error_page(state, &e))?;
     let expected = chain::daemon_network(&info);
-    let network = chain::network_name(&info);
+    let network = node(state, &info).await;
     let rpc_tx = state
         .rpc
         .get_tx(&tx_hash)
@@ -504,7 +497,7 @@ async fn prove_payment_inner(
             StatusCode::SERVICE_UNAVAILABLE,
             "Could not check payment",
             &m,
-            Some(&network),
+            Some(network.clone()),
             !state.cfg.disable_tools,
         )
     })?;
@@ -515,7 +508,7 @@ async fn prove_payment_inner(
     result.block_timestamp = rpc_tx.block_timestamp;
     result.confirmations = rpc_tx.confirmations;
     result.double_spend_seen = rpc_tx.double_spend_seen.unwrap_or(false);
-    Ok(design::prove_result_page(&result, Some(&network)))
+    Ok(design::prove_result_page(&result, Some(network)))
 }
 
 pub async fn post_prove_payment(
@@ -564,9 +557,7 @@ pub async fn post_raw_tx(
     raw.zeroize();
     match outcome {
         Ok(detail) => {
-            let info = state.rpc.get_info().await.ok();
-            let network = info.as_ref().map(|i| chain::network_name(i));
-            design::raw_tx_result_page(&detail, network.as_deref()).into_response()
+            design::raw_tx_result_page(&detail, current_node(&state).await).into_response()
         }
         Err(m) => bad_page(&state, "Could not inspect transaction", &m).into_response(),
     }

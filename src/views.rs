@@ -153,6 +153,8 @@ pub struct TxDetail {
     pub encrypted_payment_id: Option<String>,
     pub pruned_partial: bool,
     pub raw_available: bool,
+    #[serde(skip)]
+    pub raw_hex: Option<String>,
     pub ring_lookup_available: bool,
     pub ring_lookup_note: Option<String>,
 }

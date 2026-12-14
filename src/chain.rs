@@ -302,6 +302,7 @@ fn minimal_tx_detail(rpc: &TxRpc, note: String) -> TxDetail {
         encrypted_payment_id: None,
         pruned_partial: true,
         raw_available: !rpc.as_hex.trim().is_empty(),
+        raw_hex: None,
         ring_lookup_available: false,
         ring_lookup_note: Some(note),
     }
@@ -364,7 +365,8 @@ pub async fn tx_detail(state: &AppState, hash: &str) -> Result<TxDetail, RpcErro
         crypto::build_tx_detail(&parsed, Some(&rpc_tx), outs.as_deref(), top_height(&info));
     detail.in_pool = rpc_tx.in_pool.unwrap_or(false);
     detail.double_spend_seen = rpc_tx.double_spend_seen.unwrap_or(false);
-    detail.raw_available = crypto::raw_tx_hex(&rpc_tx).is_some();
+    detail.raw_hex = crypto::raw_tx_hex(&rpc_tx);
+    detail.raw_available = detail.raw_hex.is_some();
     detail.block_height = rpc_tx.block_height;
     detail.block_timestamp = rpc_tx.block_timestamp;
     detail.timestamp_utc = detail.block_timestamp.map(format_utc);

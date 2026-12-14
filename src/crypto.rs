@@ -395,6 +395,7 @@ pub fn build_tx_detail(
         encrypted_payment_id,
         pruned_partial: parsed.partial,
         raw_available,
+        raw_hex: None,
         ring_lookup_available: outs.is_some(),
         ring_lookup_note: if outs.is_none() && !coinbase {
             Some("Ring member lookup was not performed.".into())

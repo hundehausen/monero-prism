@@ -51,9 +51,30 @@ fn nav_class(active: bool) -> &'static str {
     }
 }
 
-pub fn layout(
+#[derive(Clone)]
+pub struct Node {
+    pub name: String,
+    pub restricted: bool,
+    pub extra: bool,
+    pub offline: bool,
+    pub synced: bool,
+}
+
+impl From<&NetworkView> for Node {
+    fn from(net: &NetworkView) -> Self {
+        Self {
+            name: net.network.clone(),
+            restricted: net.restricted,
+            extra: net.unrestricted_available,
+            offline: net.offline,
+            synced: net.synchronized,
+        }
+    }
+}
+
+fn layout(
     title: &str,
-    network: Option<&str>,
+    network: Option<Node>,
     active: &str,
     tools_enabled: bool,
     content: Html,
@@ -69,7 +90,7 @@ pub fn layout(
                 meta name="description" content="A minimal, zero-JavaScript, privacy-first Monero block explorer.";
                 title { (title) " · monero-prism" }
                 link rel="icon" href="/assets/icon.svg" type="image/svg+xml";
-                link rel="stylesheet" href="/static/style.css";
+                link rel="stylesheet" href="/static/style.css?v=2";
             }
             body {
                 a class="skip" href="#main" { "Skip to content" }
@@ -80,14 +101,16 @@ pub fn layout(
                                 img class="brand-mark" src="/assets/icon.svg" alt="" width="24" height="24";
                                 span class="brand-name" { "monero-prism" }
                             }
-                            @if let Some(net) = network {
-                                span class="badge" { (net) }
+                            @if let Some(net) = &network {
+                                span class="badge" { (net.name) }
                             }
                         }
                         nav class="nav" aria-label="Primary" {
                             a class=(nav_class(active == "home")) href="/" { "Blocks" }
                             a class=(nav_class(active == "mempool")) href="/mempool" { "Mempool" }
-                            a class=(nav_class(active == "altblocks")) href="/altblocks" { "Altblocks" }
+                            @if network.as_ref().is_some_and(|n| n.extra) {
+                                a class=(nav_class(active == "altblocks")) href="/altblocks" { "Alt blocks" }
+                            }
                             @if tools_enabled {
                                 a class=(nav_class(active == "tools")) href="/tools" { "Tools" }
                             }
@@ -96,17 +119,33 @@ pub fn layout(
                     }
                     div class="search-row" {
                         form class="search" method="get" action="/search" role="search" {
-                            input type="search" name="q" placeholder="Block height, block hash, or tx hash" autocomplete="off" spellcheck="false" aria-label="Search the chain";
+                            input type="search" name="q" placeholder="Block height or hash, tx hash" autocomplete="off" spellcheck="false" aria-label="Search by block height, block hash or transaction hash";
                             button type="submit" { "Search" }
                         }
                     }
                 }
                 main id="main" class="container" {
+                    @if let Some(n) = &network {
+                        @if n.offline {
+                            p class="notice warn" { "Node offline. Blocks and confirmations may be out of date." }
+                        } @else if !n.synced {
+                            p class="notice warn" { "Node syncing. Recent blocks and transactions may be missing." }
+                        }
+                    }
                     (content)
                 }
                 footer class="site-footer" {
                     div class="footer-inner" {
-                        span { "monero-prism v" (VERSION) " · no JavaScript · no cookies · no external requests" }
+                        span { "monero-prism v" (VERSION)
+                            @if let Some(n) = &network {
+                                " · " (match (n.restricted,n.extra) {
+                                    (true,true) => "Restricted + unrestricted RPC",
+                                    (true,false) => "Restricted RPC",
+                                    _ => "Unrestricted RPC",
+                                })
+                            }
+                        }
+                        span { "No JavaScript · No tracking or cookies · No external assets" }
                         span class="footer-links" {
                             a href="/api" { "API" }
                             " · "
@@ -142,19 +181,23 @@ fn panel(title: &str, body: Html) -> Html {
     }
 }
 
-fn pager(prev: Option<String>, next: Option<String>, label: &str) -> Html {
+fn pager(prev: Option<String>, next: Option<String>, page: u64, last: u64) -> Html {
     html! {
-        div class="pager" {
+        nav class="pager" aria-label="Block pages" {
             @if let Some(href) = prev {
-                a class="btn btn-ghost" href=(href) { "← Newer" }
+                a class="btn btn-ghost" href="/" { "First" }
+                a class="btn btn-ghost" rel="prev" href=(href) { "Newer" }
             } @else {
-                span class="btn btn-ghost disabled" { "← Newer" }
+                span class="btn btn-ghost disabled" { "First" }
+                span class="btn btn-ghost disabled" { "Newer" }
             }
-            span class="pager-label muted" { (label) }
+            span class="pager-label muted" { (commas(page as u128 + 1)) " / " (commas(last as u128 + 1)) }
             @if let Some(href) = next {
-                a class="btn btn-ghost" href=(href) { "Older →" }
+                a class="btn btn-ghost" rel="next" href=(href) { "Older" }
+                a class="btn btn-ghost" href=(format!("/page/{last}")) { "Last" }
             } @else {
-                span class="btn btn-ghost disabled" { "Older →" }
+                span class="btn btn-ghost disabled" { "Older" }
+                span class="btn btn-ghost disabled" { "Last" }
             }
         }
     }
@@ -163,30 +206,41 @@ fn pager(prev: Option<String>, next: Option<String>, label: &str) -> Html {
 fn blocks_table(blocks: &[HeaderView]) -> Html {
     html! {
         div class="table-wrap" {
-            table {
+            table class="blocks" {
                 thead {
                     tr {
-                        th { "Height" }
-                        th { "Hash" }
+                        th class="num" { "Height" }
+                        th class="secondary" { "Hash" }
                         th class="num" { "Txs" }
-                        th class="num" { "Weight" }
-                        th class="num" { "Reward" }
-                        th { "Age" }
+                        th class="num secondary" { "Weight" }
+                        th class="num secondary" { "Reward (XMR)" }
+                        th class="num" { "Age" }
+                        th class="mobile" { "More" }
                     }
                 }
                 tbody {
                     @for b in blocks {
                         tr {
-                            td class="mono nowrap" {
+                            td class="num mono nowrap" {
                                 a href=(format!("/block/{}", b.height)) { (commas(b.height as u128)) }
                             }
-                            td class="mono" title=(b.hash) {
+                            td class="mono secondary" title=(b.hash) {
                                 a href=(format!("/block/{}", b.hash)) { (short_hash(&b.hash)) }
                             }
                             td class="num" { (b.num_txes) }
-                            td class="num nowrap" { (commas(b.block_weight as u128)) }
-                            td class="num nowrap" { (b.reward_xmr) " XMR" }
-                            td class="nowrap muted" title=(b.timestamp_utc) { (b.age_display) }
+                            td class="num secondary" { (commas(b.block_weight as u128)) }
+                            td class="num secondary" { (b.reward_xmr) }
+                            td class="num muted" title=(b.timestamp_utc) { (b.age_display) }
+                            td class="mobile" {
+                                details {
+                                    summary aria-label=(format!("Details for block {}", b.height)) {}
+                                    div class="row-info" {
+                                        a class="mono break" href=(format!("/block/{}", b.hash)) { (b.hash) }
+                                        br; "Weight " (commas(b.block_weight as u128)) " · " (b.reward_xmr) " XMR"
+                                        br; (b.timestamp_utc)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -198,6 +252,7 @@ fn blocks_table(blocks: &[HeaderView]) -> Html {
 pub fn home_page(
     net: &NetworkView,
     blocks: &[HeaderView],
+    pending: &[String],
     page: u64,
     prev_page: Option<u64>,
     next_page: Option<u64>,
@@ -219,28 +274,31 @@ pub fn home_page(
     };
 
     let content = html! {
-        section class="hero" {
-            div class="hero-head" {
-                p class="eyebrow" { "Monero " (net.network) }
-                h1 { "The chain, in plain text." }
-                p class="lede" {
-                    "Block " a class="mono" href=(format!("/block/{}", net.height)) { (commas(net.height as u128)) }
-                    " · " (net.tip_age_display) " · " (if net.synchronized { "node synchronized" } else { "node syncing" })
-                }
+        div class="panel-head" {
+            h1 class="overview" { "Monero " (net.network) }
+            @if net.synchronized && !net.offline {
+                span class="sync" { "Synchronized" }
             }
-            div class="stat-grid" {
-                (stat("Height", &commas(net.height as u128), Some(&net.top_hash)))
-                (stat("Difficulty", &commas_str(&net.difficulty), None))
-                (stat("Hashrate", &net.hashrate_display, None))
-                (stat("Block reward", &format!("{} XMR", net.block_reward_xmr), Some(&format!("last block weight {}", commas(net.block_weight as u128)))))
-                @let pool = net.mempool_bytes.zip(net.mempool_fee_xmr.as_ref()).map(|(bytes,fee)| format!("{} · {fee} XMR fees",crate::format::format_bytes(bytes)));
-                (stat("Mempool", &format!("{} txs", net.mempool_txs), Some(pool.as_deref().unwrap_or("Pool statistics unavailable"))))
-                (stat("Base fee", &net.fee_base_xmr_per_kb.as_ref().map(|v| format!("{v} XMR/kB")).unwrap_or_else(|| "Unavailable".into()), net.fee_base_per_byte.as_ref().map(|v| format!("{v} pico/byte")).as_deref()))
+            div class="refresh" {
+                "Updated " (crate::format::format_utc(crate::format::now_unix()))
+                a class="btn btn-ghost" href="" { "↻ Refresh" }
+            }
+        }
+        div class="stat-grid" {
+            a href=(format!("/block/{}",net.height)) {
+                (stat("Block height", &commas(net.height as u128), Some(&net.tip_age_display)))
+            }
+            (stat("Hashrate", &net.hashrate_display, Some(&format!("{}s target",net.target_block_time))))
+            a href="/mempool" {
+                (stat("Mempool", &format!("{} pending", net.mempool_txs), net.mempool_bytes.map(crate::format::format_bytes).as_deref()))
+            }
+            @if let Some(fee) = &net.fee_base_per_byte {
+                (stat("Base fee", &commas_str(fee), Some("Piconero / byte")))
             }
         }
 
         div class="grid-2" {
-            section class="panel" {
+            section class="panel block-list" {
                 div class="panel-head" {
                     h2 class="panel-title" { (page_label) }
                     span class="muted small" { "newest first" }
@@ -250,62 +308,55 @@ pub fn home_page(
                 } @else {
                     (blocks_table(blocks))
                 }
-                (pager(prev_href, next_href, &format!("tip {}", commas(net.height as u128))))
+                (pager(prev_href, next_href, page, net.height / crate::chain::BLOCKS_PER_PAGE))
             }
 
-            div class="stack" {
-                (panel("Node", html! {
+            section class="panel pool-preview" {
+                div class="panel-head" {
+                    h2 class="panel-title" { "Pending transactions" }
+                    a class="small" href="/mempool" { "View all →" }
+                }
+                @if net.mempool_txs == 0 {
+                    p class="empty" { "The mempool is empty." }
+                } @else {
+                    @for hash in pending.iter().filter(|h| crate::format::valid_hash(h)).take(3) {
+                        a class="pending-link mono" title=(hash) href=(format!("/tx/{hash}")) { (short_hash(hash)) }
+                    }
                     dl class="kv" {
-                        dt { "RPC mode" }
-                        dd {
-                            @if net.restricted {
-                                "Restricted"
-                                @if net.unrestricted_available { " + unrestricted" }
-                            } @else {
-                                "Unrestricted"
-                            }
+                        @if let Some(fee) = &net.mempool_fee_xmr {
+                            dt { "Total fees" }
+                            dd { (fee) " XMR" }
                         }
-                        dt { "Status" }
-                        dd {
-                            @if net.offline {
-                                span class="tag warn" { "offline" }
-                            } @else if net.synchronized {
-                                span class="tag ok" { "synchronized" }
-                            } @else {
-                                span class="tag warn" { "syncing" }
-                            }
+                        @if let Some(age) = &net.mempool_oldest_age {
+                            dt { "Oldest" }
+                            dd { (age) }
                         }
-                        dt { "Peers" }
-                        dd {
-                            @if net.peer_count > 0 {
-                                (net.peer_count) " (" (net.incoming_connections) " in / " (net.outgoing_connections) " out)"
-                            } @else if net.unrestricted_available {
-                                "0"
-                            } @else {
-                                "hidden by restricted RPC"
-                            }
+                    }
+                }
+            }
+            div class="stack" {
+                (panel("Network", html! {
+                    dl class="kv" {
+                        dt { "Difficulty" }
+                        dd { (commas_str(&net.difficulty)) }
+                        dt { "Reward" }
+                        dd { (net.block_reward_xmr) " XMR" }
+                        dt { "Block weight" }
+                        dd { (commas(net.block_weight as u128)) }
+                        @if net.unrestricted_available {
+                            dt { "Peers" }
+                            dd { (net.peer_count) " (" (net.incoming_connections) " in / " (net.outgoing_connections) " out)" }
                         }
-                        dt { "Node version" }
-                        dd { @if let Some(v) = &net.node_version { (v) } @else { "hidden by restricted RPC" } }
-                        dt { "Database" }
-                        dd { (net.database_size_display) }
+                        @if let Some(v) = &net.node_version {
+                            dt { "Node version" }
+                            dd { (v) }
+                        }
+                        @if net.database_size > 0 {
+                            dt { "Database" }
+                            dd { (net.database_size_display) }
+                        }
                         dt { "Total txs" }
                         dd { (commas(net.tx_count as u128)) }
-                        dt { "Network" }
-                        dd { (net.network) " · target " (net.target_block_time) "s" }
-                    }
-                }))
-
-                (panel("Mempool", html! {
-                    dl class="kv" {
-                        dt { "Transactions" }
-                        dd { a href="/mempool" { (net.mempool_txs) } }
-                        dt { "Size" }
-                        dd { (net.mempool_bytes.map(crate::format::format_bytes).unwrap_or_else(|| "—".into())) }
-                        dt { "Total fees" }
-                        dd { @if let Some(fee) = &net.mempool_fee_xmr { (fee) " XMR" } @else { "—" } }
-                        dt { "Oldest" }
-                        dd { @if let Some(age) = &net.mempool_oldest_age { (age) } @else { "—" } }
                     }
                 }))
 
@@ -329,7 +380,7 @@ pub fn home_page(
     };
     HtmlPage::ok(layout(
         "Blocks",
-        Some(&net.network),
+        Some(net.into()),
         "home",
         tools_enabled,
         content,
@@ -344,7 +395,7 @@ fn commas_str(decimal: &str) -> String {
     }
 }
 
-pub fn block_page(block: &BlockView, network: Option<&str>, tools_enabled: bool) -> HtmlPage {
+pub fn block_page(block: &BlockView, network: Option<Node>, tools_enabled: bool) -> HtmlPage {
     let h = &block.header;
     let content = html! {
         div class="page-head" {
@@ -388,14 +439,14 @@ pub fn block_page(block: &BlockView, network: Option<&str>, tools_enabled: bool)
                 p class="empty" { "This block contains no non-coinbase transactions." }
             } @else {
                 div class="table-wrap" {
-                    table {
+                    table class="records" {
                         thead {
                             tr {
                                 th { "Transaction" }
                                 th { "Type" }
                                 th class="num" { "Ring" }
                                 th class="num" { "In / Out" }
-                                th class="num" { "Fee" }
+                                th class="num" { "Fee (XMR)" }
                                 th class="num" { "Size" }
                             }
                         }
@@ -405,17 +456,17 @@ pub fn block_page(block: &BlockView, network: Option<&str>, tools_enabled: bool)
                                     td class="mono" {
                                         a href=(format!("/tx/{}", tx.hash)) title=(tx.hash) { (short_hash(&tx.hash)) }
                                     }
-                                    td class="nowrap muted" {
+                                    td data-label="Type" class="nowrap muted" {
                                         @if tx.coinbase { "coinbase" }
                                         @else if let Some(rt) = &tx.rct_type { (rt) }
                                         @else { "—" }
                                     }
-                                    td class="num" { @if let Some(r) = tx.ring_size { (r) } @else { "—" } }
-                                    td class="num nowrap" {
+                                    td data-label="Ring" class="num" { @if let Some(r) = tx.ring_size { (r) } @else { "—" } }
+                                    td data-label="In / Out" class="num nowrap" {
                                         @if let (Some(i), Some(o)) = (tx.inputs, tx.outputs) { (i) " / " (o) } @else { "—" }
                                     }
-                                    td class="num nowrap" { @if let Some(f) = &tx.fee_xmr { (f) " XMR" } @else { "—" } }
-                                    td class="num nowrap" { @if tx.size > 0 { (crate::format::format_bytes(tx.size)) } @else { "—" } }
+                                    td data-label="Fee (XMR)" class="num nowrap" { @if let Some(f) = &tx.fee_xmr { (f) } @else { "—" } }
+                                    td data-label="Size" class="num nowrap" { @if tx.size > 0 { (crate::format::format_bytes(tx.size)) } @else { "—" } }
                                 }
                             }
                         }
@@ -451,19 +502,57 @@ pub fn block_page(block: &BlockView, network: Option<&str>, tools_enabled: bool)
     ))
 }
 
-fn tx_detail_body(
-    tx: &TxDetail,
-    network: Option<&str>,
-    tools_enabled: bool,
-    show_tools: bool,
-) -> Html {
-    let _ = network;
+fn key_notice() -> Html {
     html! {
+        p class="notice warn" {
+            strong { "This server receives your address and keys. " }
+            "Only use an instance and connection you trust. Prism does not log or store submissions. Never enter a seed phrase or private spend key."
+        }
+    }
+}
+
+fn confirmation_status(tx: &TxDetail) -> Html {
+    let count = if tx.in_pool {
+        Some(0)
+    } else {
+        tx.confirmations
+    };
+    let target = if tx.coinbase { 60 } else { 10 };
+    html! {
+        section class="confirmation" {
+            @if tx.in_pool {
+                strong class="tag warn" { "Pending · Mempool" }
+            } @else if tx.block_height.is_some() || count.is_some_and(|c| c > 0) {
+                strong class="tag ok" { "Confirmed" }
+            } @else {
+                strong class="tag" { "Status unknown" }
+            }
+            @if let Some(c) = count {
+                strong { (commas(c as u128)) (if c == 1 { " confirmation" } else { " confirmations" }) }
+                @if tx.coinbase || tx.version > 0 {
+                    progress max=(target) value=(c.min(target)) aria-label="Confirmation progress" {}
+                    span class="small muted" {
+                        @if tx.coinbase { "Miner reward maturity: 60 confirmations" }
+                        @else { "Standard spendability: 10 confirmations" }
+                        @if tx.unlock_time != 0 && !tx.coinbase { " · Additional unlock condition: " (tx.unlock_time) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn tx_detail_body(tx: &TxDetail, tools_enabled: bool, on_chain_page: bool) -> Html {
+    let rate = tx
+        .fee_atomic
+        .as_deref()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|_| !tx.pruned_partial && tx.size > 0)
+        .map(|fee| crate::format::format_xmr(fee as u128 * 1000 / tx.size as u128));
+    html! {
+        @if on_chain_page { (confirmation_status(tx)) }
         @if tx.pruned_partial {
             p class="notice warn" { "This node returned incomplete transaction data (it may be pruned). Some fields are unavailable." }
-        }
-        @if tx.in_pool {
-            p class="notice" { "This transaction is currently in the mempool and is not yet mined." }
         }
         @if tx.double_spend_seen {
             p class="notice warn" { "The daemon reports a potential double spend for this transaction." }
@@ -476,33 +565,27 @@ fn tx_detail_body(
             None if tx.in_pool => "mempool".into(),
             None => "—".into(),
         };
-        @let conf_stat = match tx.confirmations {
-            Some(c) => c.to_string(),
-            None if tx.in_pool => "0".into(),
-            None => "—".into(),
-        };
         div class="stat-grid" {
-            (stat("Block", &block_stat, None))
-            (stat("Confirmations", &conf_stat, tx.timestamp_utc.as_deref()))
-            (stat("Fee", &match &tx.fee_xmr { Some(f) => format!("{f} XMR"), None => "—".into() }, tx.fee_atomic.as_deref()))
-            (stat(if tx.pruned_partial { "Available data" } else { "Size" }, &format!("{} B", tx.size), tx.weight.map(|w| format!("weight {w}")).as_deref()))
-            (stat("Version", &tx.version.to_string(), Some(&format!("unlock {}", tx.unlock_time))))
-            (stat("RingCT", &match &tx.rct_type { Some(t) => format!("{t} ({})", tx.rct_type_code.unwrap_or(0)), None => "—".into() }, None))
+            @if on_chain_page {
+                @if let Some(h) = tx.block_height {
+                    a href=(format!("/block/{h}")) { (stat("Block", &block_stat, tx.timestamp_utc.as_deref())) }
+                } @else { (stat("Block", &block_stat, None)) }
+            }
+            (stat("Fee (XMR)", tx.fee_xmr.as_deref().unwrap_or("—"), tx.fee_atomic.as_ref().map(|v| format!("{} Piconero",commas_str(v))).as_deref()))
+            @if let Some(rate) = &rate { (stat("Fee rate", rate, Some("XMR / kB"))) }
+            (stat(if tx.pruned_partial { "Available data" } else { "Size" }, &format!("{} B", tx.size), tx.weight.map(|w| format!("Weight {w}")).as_deref()))
         }
-
-        section class="panel" {
-            h2 class="panel-title" { "Overview" }
+        @if tx.outputs.iter().any(|out| out.amount_xmr.is_none()) {
+            p class="notice" { "RingCT hides payment amounts. The fee is public, but only someone with the appropriate keys can verify a payment." }
+        }
+        details class="panel" {
+            summary { "Technical details" }
             dl class="kv kv-wide" {
-                dt { "Transaction hash" }
-                dd class="mono break" { (tx.hash) }
-                dt { "Block height" }
-                dd {
-                    @if let Some(h) = tx.block_height {
-                        a class="mono" href=(format!("/block/{h}")) { "#" (h) }
-                    } @else { (block_stat) }
+                dt { "Version" } dd { (tx.version) }
+                dt { "Unlock time" } dd { (tx.unlock_time) }
+                @if let Some(t) = &tx.rct_type {
+                    dt { "RingCT" } dd { (t) @if let Some(code) = tx.rct_type_code { " (" (code) ")" } }
                 }
-                dt { "Timestamp" }
-                dd { @if let Some(t) = &tx.timestamp_utc { (t) } @else { "—" } }
                 dt { "Transaction public key" }
                 dd class="mono break" { @if let Some(k) = &tx.tx_pubkey { (k) } @else { "—" } }
                 @if !tx.additional_pubkeys.is_empty() {
@@ -545,6 +628,13 @@ fn tx_detail_body(
             }
         }
 
+        @if on_chain_page && tx.raw_available {
+            details class="panel" {
+                summary { "Raw transaction hex" }
+                a href=(format!("/tx/{}/raw", tx.hash)) { "Open as plain text" }
+                @if let Some(raw) = &tx.raw_hex { pre class="mono break" { (raw) } }
+            }
+        }
         section class="panel" {
             h2 class="panel-title" { "Inputs (" (tx.inputs.len()) ")" }
             @if tx.inputs.is_empty() {
@@ -567,7 +657,7 @@ fn tx_detail_body(
                             dt { "Amount" }
                             dd class="muted" {
                                 @if input.amount_atomic == "0" && tx.version > 1 { "encrypted (RingCT)" }
-                                @else { (input.amount_atomic) " atomic units" }
+                                @else { (input.amount_atomic) " Piconero" }
                             }
                         }
                         @if input.key_offsets.is_empty() {
@@ -578,8 +668,10 @@ fn tx_detail_body(
                                 span class="mono break" { (join_u64(&input.ring_indices)) }
                             }
                         } @else {
-                            div class="table-wrap" {
-                                table class="compact ring-table" {
+                            details {
+                                summary { "Ring members (" (input.ring_members.len()) ")" }
+                                div class="table-wrap" {
+                                table class="compact records ring-table" {
                                     thead {
                                         tr {
                                             th { "#" }
@@ -594,21 +686,21 @@ fn tx_detail_body(
                                     tbody {
                                         @for (mi, m) in input.ring_members.iter().enumerate() {
                                             tr {
-                                                td class="muted" { (mi) }
-                                                td class="num mono" { (m.index) }
-                                                td class="mono nowrap" {
+                                                td data-label="Member" class="muted" { (mi) }
+                                                td data-label="Index" class="num mono" { (m.index) }
+                                                td data-label="Block" class="mono nowrap" {
                                                     @if let Some(h) = m.height { a href=(format!("/block/{h}")) { (h) } } @else { "—" }
                                                 }
-                                                td class="num nowrap muted" {
+                                                td data-label="Age" class="num nowrap muted" {
                                                     @if let Some(a) = m.age_blocks { "−" (commas(a as u128)) } @else { "—" }
                                                 }
-                                                td class="mono" title=[m.txid.as_deref()] {
+                                                td data-label="Transaction" class="mono wide" title=[m.txid.as_deref()] {
                                                     @if let Some(t) = &m.txid { a href=(format!("/tx/{t}")) { (short_hash(t)) } } @else { "—" }
                                                 }
-                                                td class="mono break" title=[m.key.as_deref()] {
+                                                td data-label="Key" class="mono break wide" title=[m.key.as_deref()] {
                                                     @if let Some(k) = &m.key { (k) } @else { "—" }
                                                 }
-                                                td class="num" {
+                                                td data-label="Unlocked" class="num" {
                                                     @if let Some(u) = m.unlocked {
                                                         @if u { "yes" } @else { "no" }
                                                     } @else { "—" }
@@ -616,6 +708,7 @@ fn tx_detail_body(
                                             }
                                         }
                                     }
+                                }
                                 }
                             }
                         }
@@ -630,7 +723,7 @@ fn tx_detail_body(
                 p class="empty" { "No output data available." }
             } @else {
                 div class="table-wrap" {
-                    table {
+                    table class="records" {
                         thead {
                             tr {
                                 th class="num" { "#" }
@@ -642,10 +735,10 @@ fn tx_detail_body(
                         tbody {
                             @for out in &tx.outputs {
                                 tr {
-                                    td class="num muted" { (out.index) }
-                                    td class="mono break" { (out.public_key) }
-                                    td class="mono" { @if let Some(vt) = out.view_tag { (format!("{vt:02x}")) } @else { "—" } }
-                                    td class="num nowrap" {
+                                    td data-label="Output" class="num muted" { (out.index) }
+                                    td data-label="One-time public key" class="mono break wide" { (out.public_key) }
+                                    td data-label="View tag" class="mono" { @if let Some(vt) = out.view_tag { (format!("{vt:02x}")) } @else { "—" } }
+                                    td data-label="Amount" class="num nowrap" {
                                         @if let Some(a) = &out.amount_xmr { (a) " XMR" } @else { span class="muted" { "encrypted" } }
                                     }
                                 }
@@ -656,12 +749,10 @@ fn tx_detail_body(
             }
         }
 
-        @if show_tools && tools_enabled && !tx.hash.is_empty() {
-            section class="panel tools-on-tx" {
+        @if on_chain_page && tools_enabled && !tx.hash.is_empty() {
+            section class="panel tools-on-tx" id="verify" {
                 h2 class="panel-title" { "Verify this transaction" }
-                p class="notice" {
-                    "These tools send the value you enter to this server in a POST body. It is never stored, cached, or logged. Never enter a seed or private spend key."
-                }
+                (key_notice())
                 details class="tool-details" {
                     summary { "Decode outputs (address + private view key)" }
                     form class="tool-form" method="post" action="/tools/decode-outputs" autocomplete="off" {
@@ -707,27 +798,24 @@ fn join_u64(values: &[u64]) -> String {
         .join(", ")
 }
 
-pub fn tx_page(tx: &TxDetail, network: Option<&str>, tools_enabled: bool) -> HtmlPage {
+pub fn tx_page(tx: &TxDetail, network: Option<Node>, tools_enabled: bool) -> HtmlPage {
     let content = html! {
         div class="page-head" {
             div {
                 p class="eyebrow" {
                     "Transaction "
-                    @if tx.in_pool { span class="badge" { "mempool" } }
                     @if tx.double_spend_seen { span class="badge badge-warn" { "double spend seen" } }
                 }
                 h1 class="hash-title mono break" { (tx.hash) }
             }
             div class="actions" {
-                @if tx.raw_available {
-                    a class="btn btn-ghost" href=(format!("/tx/{}/raw", tx.hash)) { "Raw hex" }
-                }
+                a class="btn btn-ghost" href="" { "↻ Refresh" }
                 @if tools_enabled {
-                    a class="btn btn-ghost" href=(format!("/tools?tx={}", tx.hash)) { "Tools" }
+                    a class="btn" href="#verify" { "Verify payment" }
                 }
             }
         }
-        (tx_detail_body(tx, network, tools_enabled, true))
+        (tx_detail_body(tx, tools_enabled, true))
     };
     HtmlPage::ok(layout(
         &format!("Tx {}", short_hash(&tx.hash)),
@@ -738,7 +826,7 @@ pub fn tx_page(tx: &TxDetail, network: Option<&str>, tools_enabled: bool) -> Htm
     ))
 }
 
-pub fn mempool_page(mp: &MempoolView, network: Option<&str>, tools_enabled: bool) -> HtmlPage {
+pub fn mempool_page(mp: &MempoolView, network: Option<Node>, tools_enabled: bool) -> HtmlPage {
     let sort_link = |col: &str, label: &str| -> Html {
         let active = mp.sort == col;
         let next_order = if active && mp.order == "desc" {
@@ -749,7 +837,7 @@ pub fn mempool_page(mp: &MempoolView, network: Option<&str>, tools_enabled: bool
         let arrow = if active {
             if mp.order == "desc" { " ↓" } else { " ↑" }
         } else {
-            ""
+            " ↕"
         };
         let mut href = format!("/mempool?sort={col}&order={next_order}");
         if !mp.filter.is_empty() {
@@ -766,6 +854,10 @@ pub fn mempool_page(mp: &MempoolView, network: Option<&str>, tools_enabled: bool
                 p class="eyebrow" { "Unconfirmed transactions" }
                 h1 { "Mempool" }
             }
+            div class="refresh" {
+                "Updated " (crate::format::format_utc(crate::format::now_unix()))
+                a class="btn btn-ghost" href="" { "↻ Refresh" }
+            }
         }
         div class="stat-grid" {
             (stat("Transactions", &mp.stats.txs_total.to_string(), Some(&format!("showing {} · {} hashes in pool", mp.txs.len(), mp.total_hashes))))
@@ -778,9 +870,6 @@ pub fn mempool_page(mp: &MempoolView, network: Option<&str>, tools_enabled: bool
         }
         @if let Some(w) = &mp.warning {
             p class="notice warn" { (w) }
-        }
-        @if !mp.received_time_available && !mp.txs.is_empty() {
-            p class="notice" { "Receive times are not exposed by this node's RPC mode." }
         }
         section class="panel" {
             div class="panel-head" {
@@ -798,16 +887,16 @@ pub fn mempool_page(mp: &MempoolView, network: Option<&str>, tools_enabled: bool
                 }
             } @else {
                 div class="table-wrap" {
-                    table {
+                    table class="records sortable" {
                         thead {
                             tr {
                                 th { "Transaction" }
-                                th class="num" { (sort_link("fee", "Fee")) }
-                                th class="num" { (sort_link("fee_rate", "Fee rate")) }
+                                th class="num" { (sort_link("fee", "Fee (XMR)")) }
+                                th class="num" { (sort_link("fee_rate", "XMR/kB")) }
                                 th class="num" { (sort_link("size", "Size")) }
                                 th class="num" { "Ring" }
                                 th class="num" { "In / Out" }
-                                th { (sort_link("time", "Seen")) }
+                                @if mp.received_time_available { th class="num" { (sort_link("time", "Seen")) } }
                             }
                         }
                         tbody {
@@ -817,14 +906,16 @@ pub fn mempool_page(mp: &MempoolView, network: Option<&str>, tools_enabled: bool
                                         a href=(format!("/tx/{}", tx.hash)) title=(tx.hash) { (short_hash(&tx.hash)) }
                                         @if tx.double_spend_seen { " " span class="tag warn" { "double spend" } }
                                     }
-                                    td class="num nowrap" { (tx.fee_xmr) " XMR" }
-                                    td class="num nowrap mono" { (tx.fee_per_kb_xmr) " XMR/kB" }
-                                    td class="num nowrap" { (crate::format::format_bytes(tx.size)) }
-                                    td class="num" { @if let Some(r) = tx.ring_size { (r) } @else { "—" } }
-                                    td class="num nowrap" {
+                                    td data-label="Fee (XMR)" class="num nowrap" { (tx.fee_xmr) }
+                                    td data-label="XMR/kB" class="num nowrap" { (tx.fee_per_kb_xmr) }
+                                    td data-label="Size" class="num nowrap" { (crate::format::format_bytes(tx.size)) }
+                                    td data-label="Ring" class="num" { @if let Some(r) = tx.ring_size { (r) } @else { "—" } }
+                                    td data-label="In / Out" class="num nowrap" {
                                         @if let (Some(i), Some(o)) = (tx.inputs, tx.outputs) { (i) " / " (o) } @else { "—" }
                                     }
-                                    td class="nowrap muted" { @if let Some(a) = &tx.age_display { (a) } @else { "—" } }
+                                    @if mp.received_time_available {
+                                        td data-label="Seen" class="num muted" { @if let Some(a) = &tx.age_display { (a) } @else { "—" } }
+                                    }
                                 }
                             }
                         }
@@ -844,7 +935,7 @@ pub fn mempool_page(mp: &MempoolView, network: Option<&str>, tools_enabled: bool
 
 pub fn altblocks_page(
     view: &AltblocksView,
-    network: Option<&str>,
+    network: Option<Node>,
     tools_enabled: bool,
 ) -> HtmlPage {
     let content = html! {
@@ -868,7 +959,7 @@ pub fn altblocks_page(
             p class="muted small" { "Showing " (view.blocks.len()) " of " (view.total) " known alternative blocks." }
             section class="panel" {
                 div class="table-wrap" {
-                    table {
+                    table class="records" {
                         thead {
                             tr {
                                 th class="num" { "Height" }
@@ -882,12 +973,12 @@ pub fn altblocks_page(
                         tbody {
                             @for b in &view.blocks {
                                 tr {
-                                    td class="num mono" { @if b.height > 0 { a href=(format!("/block/{}", b.hash)) { (b.height) } } @else { "—" } }
-                                    td class="mono" title=(b.hash) { a href=(format!("/block/{}", b.hash)) { (short_hash(&b.hash)) } }
-                                    td class="mono" title=(b.prev_hash) { (short_hash(&b.prev_hash)) }
-                                    td class="num" { (b.num_txes) }
-                                    td class="num nowrap" { (commas(b.block_weight as u128)) }
-                                    td class="nowrap muted" title=(b.timestamp_utc) { (b.age_display) }
+                                    td data-label="Height" class="num mono" { @if b.height > 0 { a href=(format!("/block/{}", b.hash)) { (b.height) } } @else { "—" } }
+                                    td data-label="Hash" class="mono wide" title=(b.hash) { a href=(format!("/block/{}", b.hash)) { (short_hash(&b.hash)) } }
+                                    td data-label="Previous" class="mono wide" title=(b.prev_hash) { (short_hash(&b.prev_hash)) }
+                                    td data-label="Txs" class="num" { (b.num_txes) }
+                                    td data-label="Weight" class="num nowrap" { (commas(b.block_weight as u128)) }
+                                    td data-label="Age" class="num muted" title=(b.timestamp_utc) { (b.age_display) }
                                 }
                             }
                         }
@@ -905,7 +996,7 @@ pub fn altblocks_page(
     ))
 }
 
-pub fn tools_page(network: Option<&str>, prefill_tx: Option<&str>) -> HtmlPage {
+pub fn tools_page(network: Option<Node>, prefill_tx: Option<&str>) -> HtmlPage {
     let txval = prefill_tx.unwrap_or("");
     let content = html! {
         div class="page-head" {
@@ -914,9 +1005,7 @@ pub fn tools_page(network: Option<&str>, prefill_tx: Option<&str>) -> HtmlPage {
                 h1 { "Tools" }
             }
         }
-        p class="notice" {
-            "monero-prism runs these checks on the explorer's server because it ships no JavaScript. Values you submit are sent in a POST body, never in a URL, and are never logged, cached, or stored by this explorer. Only submit a private view key or transaction key to an instance you trust. Never enter a seed, mnemonic, or private spend key."
-        }
+        (key_notice())
         section class="panel" {
             h2 class="panel-title" { "Decode outputs" }
             p class="muted small" { "Find outputs and decrypt their amounts. For a subaddress, use the account's root private view key." }
@@ -971,7 +1060,7 @@ pub fn tools_page(network: Option<&str>, prefill_tx: Option<&str>) -> HtmlPage {
     HtmlPage::ok(layout("Tools", network, "tools", true, content))
 }
 
-pub fn decode_result_page(result: &DecodeResult, network: Option<&str>) -> HtmlPage {
+pub fn decode_result_page(result: &DecodeResult, network: Option<Node>) -> HtmlPage {
     let incomplete = result.tx_pubkey.is_none()
         || result
             .outputs
@@ -994,7 +1083,7 @@ pub fn decode_result_page(result: &DecodeResult, network: Option<&str>) -> HtmlP
         }
         div class="stat-grid" {
             (stat("Matched outputs", &result.matched_count.to_string(), Some(&format!("of {}", result.outputs.len()))))
-            (stat(if incomplete { "Verified subtotal" } else { "Total received" }, &format!("{} XMR", result.total_xmr), Some(&result.total_atomic)))
+            (stat(if incomplete { "Verified subtotal" } else { "Total received" }, &format!("{} XMR", result.total_xmr), Some(&format!("{} Piconero", commas_str(&result.total_atomic)))))
             (stat("Address type", &result.address_type, Some(&result.network)))
             (stat("Status", if result.in_pool { "mempool" } else { "confirmed" }, if conf_sub.is_empty() { None } else { Some(conf_sub.as_str()) }))
         }
@@ -1016,7 +1105,7 @@ pub fn decode_result_page(result: &DecodeResult, network: Option<&str>) -> HtmlP
         section class="panel" {
             h2 class="panel-title" { "Outputs" }
             div class="table-wrap" {
-                table {
+                table class="records" {
                     thead {
                         tr {
                             th class="num" { "#" }
@@ -1028,9 +1117,9 @@ pub fn decode_result_page(result: &DecodeResult, network: Option<&str>) -> HtmlP
                     tbody {
                         @for out in &result.outputs {
                             tr class=(if out.matched { "row-match" } else { "" }) {
-                                td class="num muted" { (out.index) }
-                                td class="mono break" { (out.public_key) }
-                                td {
+                                td data-label="Output" class="num muted" { (out.index) }
+                                td data-label="One-time public key" class="mono break wide" { (out.public_key) }
+                                td data-label="Owned" {
                                     @if out.matched {
                                         span class="tag ok" { "yes" }
                                     } @else if result.tx_pubkey.is_none() {
@@ -1039,7 +1128,7 @@ pub fn decode_result_page(result: &DecodeResult, network: Option<&str>) -> HtmlP
                                         span class="muted" { "no" }
                                     }
                                 }
-                                td class="num nowrap" {
+                                td data-label="Amount" class="num nowrap" {
                                     @if let Some(a) = &out.amount_xmr {
                                         (a) " XMR"
                                     } @else if out.matched {
@@ -1058,7 +1147,7 @@ pub fn decode_result_page(result: &DecodeResult, network: Option<&str>) -> HtmlP
     HtmlPage::ok(layout("Decode outputs", network, "tools", true, content))
 }
 
-pub fn prove_result_page(result: &ProveResult, network: Option<&str>) -> HtmlPage {
+pub fn prove_result_page(result: &ProveResult, network: Option<Node>) -> HtmlPage {
     let content = html! {
         div class="page-head" {
             div {
@@ -1078,7 +1167,7 @@ pub fn prove_result_page(result: &ProveResult, network: Option<&str>) -> HtmlPag
             p class="notice warn" { "No outputs in this transaction were proven to belong to the supplied address with this transaction key." }
         }
         div class="stat-grid" {
-            (stat("Total", &format!("{} XMR", result.total_xmr), Some(&result.total_atomic)))
+            (stat("Total", &format!("{} XMR", result.total_xmr), Some(&format!("{} Piconero", commas_str(&result.total_atomic)))))
             (stat("Matched outputs", &result.outputs.len().to_string(), None))
             (stat("Confirmations", &result.confirmations.map(|c| c.to_string()).unwrap_or_else(|| "0".into()), Some(if result.in_pool { "in mempool" } else { "confirmed" })))
             (stat("Address type", &result.address_type, Some(&result.network)))
@@ -1108,7 +1197,7 @@ pub fn prove_result_page(result: &ProveResult, network: Option<&str>) -> HtmlPag
             section class="panel" {
                 h2 class="panel-title" { "Matched outputs" }
                 div class="table-wrap" {
-                    table {
+                    table class="records" {
                         thead {
                             tr {
                                 th class="num" { "#" }
@@ -1119,9 +1208,9 @@ pub fn prove_result_page(result: &ProveResult, network: Option<&str>) -> HtmlPag
                         tbody {
                             @for out in &result.outputs {
                                 tr {
-                                    td class="num muted" { (out.index) }
-                                    td class="mono break" { (out.public_key) }
-                                    td class="num nowrap" { (out.amount_xmr) " XMR" }
+                                    td data-label="Output" class="num muted" { (out.index) }
+                                    td data-label="One-time public key" class="mono break wide" { (out.public_key) }
+                                    td data-label="Amount" class="num nowrap" { (out.amount_xmr) " XMR" }
                                 }
                             }
                         }
@@ -1133,7 +1222,7 @@ pub fn prove_result_page(result: &ProveResult, network: Option<&str>) -> HtmlPag
     HtmlPage::ok(layout("Payment proof", network, "tools", true, content))
 }
 
-pub fn raw_tx_result_page(tx: &TxDetail, network: Option<&str>) -> HtmlPage {
+pub fn raw_tx_result_page(tx: &TxDetail, network: Option<Node>) -> HtmlPage {
     let content = html! {
         div class="page-head" {
             div {
@@ -1144,7 +1233,7 @@ pub fn raw_tx_result_page(tx: &TxDetail, network: Option<&str>) -> HtmlPage {
                 a class="btn btn-ghost" href="/tools" { "← Tools" }
             }
         }
-        (tx_detail_body(tx, network, false, false))
+        (tx_detail_body(tx, false, false))
     };
     HtmlPage::ok(layout("Raw transaction", network, "tools", true, content))
 }
@@ -1153,7 +1242,7 @@ pub fn error_page(
     status: StatusCode,
     title: &str,
     message: &str,
-    network: Option<&str>,
+    network: Option<Node>,
     tools_enabled: bool,
 ) -> HtmlPage {
     let content = html! {
@@ -1167,12 +1256,7 @@ pub fn error_page(
     HtmlPage::status(status, layout(title, network, "", tools_enabled, content))
 }
 
-pub fn api_docs_page(
-    network: Option<&str>,
-    restricted: Option<bool>,
-    extra_available: bool,
-    tools_enabled: bool,
-) -> HtmlPage {
+pub fn api_docs_page(network: Option<Node>, tools_enabled: bool) -> HtmlPage {
     let content = html! {
         div class="page-head" {
             div {
@@ -1191,21 +1275,22 @@ pub fn api_docs_page(
                 dt { "Status codes" }
                 dd { "200 OK · 400 invalid argument · 404 not found · 502 daemon unreachable or unusable · 503 unsupported on this node" }
                 dt { "Amounts" }
-                dd { "Atomic piconero amounts are strings; XMR is a decimal string. 1 XMR = 1,000,000,000,000 piconero." }
+                dd { "Piconero amounts are integer strings; XMR amounts are decimal strings. 1 XMR = 1,000,000,000,000 Piconero." }
                 dt { "Deployment" }
                 dd {
-                    @if let Some(net) = network { (net) } @else { "unknown" }
-                    @if let Some(r) = restricted {
-                        " · " @if r { "restricted RPC" } @else { "unrestricted RPC" }
+                    @if let Some(net) = &network {
+                        (net.name) " · " @if net.restricted { "restricted RPC" } @else { "unrestricted RPC" }
+                        @if net.extra { " · unrestricted endpoint available" }
+                    } @else {
+                        "Node unavailable"
                     }
-                    " · " @if extra_available { "unrestricted endpoint configured" } @else { "no unrestricted endpoint" }
                 }
             }
         }
         section class="panel" {
             h2 class="panel-title" { "Endpoints" }
             div class="table-wrap" {
-                table {
+                table class="records" {
                     thead {
                         tr {
                             th { "Method" }
@@ -1215,7 +1300,7 @@ pub fn api_docs_page(
                     }
                     tbody {
                         tr { td class="mono" { "GET" } td class="mono" { "/api/v1/networkinfo" } td { "Height, difficulty, hashrate, reward, mempool and node stats." } }
-                        tr { td class="mono" { "GET" } td class="mono" { "/api/v1/feeestimate" } td { "Base fee and fee tiers in atomic units per byte and XMR per kB." } }
+                        tr { td class="mono" { "GET" } td class="mono" { "/api/v1/feeestimate" } td { "Base fee and fee tiers in Piconero per byte and XMR per kB." } }
                         tr { td class="mono" { "GET" } td class="mono" { "/api/v1/blocks?page=&limit=" } td { "Recent block headers, newest first. limit defaults to 25, max 50." } }
                         tr { td class="mono" { "GET" } td class="mono" { "/api/v1/blocks/{start}/{end}" } td { "Inclusive block header range. At most 100 blocks." } }
                         tr { td class="mono" { "GET" } td class="mono" { "/api/v1/block/{height-or-hash}" } td { "One block header with transaction summaries." } }
