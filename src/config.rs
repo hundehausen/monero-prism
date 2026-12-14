@@ -3,15 +3,40 @@ use std::time::Duration;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-#[derive(Clone, Debug)]
-pub struct EndpointConfig {
-    pub url: String,
-    pub user: Option<String>,
-    pub pass: Option<String>,
+#[derive(Clone)]
+pub enum RpcAuth {
+    Anonymous,
+    Digest { user: String, password: String },
+    Basic { user: String, password: String },
 }
 
-#[derive(Clone, Debug)]
+impl RpcAuth {
+    pub fn parse(
+        mode: &str,
+        user: Option<String>,
+        password: Option<String>,
+    ) -> Result<Self, String> {
+        let mode = mode.to_ascii_lowercase();
+        if !matches!(mode.as_str(), "digest" | "basic") {
+            return Err("MONEROD_RPC_AUTH must be digest or basic".into());
+        }
+        match (user, password.filter(|p| !p.is_empty())) {
+            (None, None) => Ok(Self::Anonymous),
+            (Some(user), Some(password)) if mode == "basic" => Ok(Self::Basic { user, password }),
+            (Some(user), Some(password)) => Ok(Self::Digest { user, password }),
+            _ => Err("set both MONEROD_RPC_USER and MONEROD_RPC_PASSWORD".into()),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct EndpointConfig {
+    pub url: String,
+}
+
+#[derive(Clone)]
 pub struct Config {
+    pub auth: RpcAuth,
     pub bind: String,
     pub restricted: Option<EndpointConfig>,
     pub unrestricted: Option<EndpointConfig>,
@@ -63,6 +88,12 @@ fn normalize_url(raw: &str) -> Result<String, String> {
     if !(lower.starts_with("http://") || lower.starts_with("https://")) {
         return Err("RPC URL must be http:// or https://".into());
     }
+    let parsed = reqwest::Url::parse(&url).map_err(|_| "invalid RPC URL")?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(
+            "use MONEROD_RPC_USER and MONEROD_RPC_PASSWORD instead of URL credentials".into(),
+        );
+    }
     Ok(url)
 }
 
@@ -78,10 +109,10 @@ pub fn sanitize_url(url: &str) -> String {
 
 impl Config {
     pub fn from_env() -> Result<Config, String> {
-        let bind = env_opt("MONERO_PRISM_BIND").unwrap_or_else(|| "127.0.0.1:8081".to_string());
+        let bind = env_opt("MONERO_PRISM_BIND").unwrap_or_else(|| "127.0.0.1:8082".to_string());
         if bind.parse::<std::net::SocketAddr>().is_err() {
             return Err(
-                "MONERO_PRISM_BIND must be an ip:port address, for example 127.0.0.1:8081".into(),
+                "MONERO_PRISM_BIND must be an ip:port address, for example 127.0.0.1:8082".into(),
             );
         }
 
@@ -92,28 +123,15 @@ impl Config {
             return Err("set MONEROD_RESTRICTED_URL or MONEROD_UNRESTRICTED_URL".into());
         }
 
-        let user = env_opt("MONEROD_RPC_USER");
-        let pass = env::var("MONEROD_RPC_PASSWORD")
-            .ok()
-            .or_else(|| user.as_ref().map(|_| String::new()));
+        let auth = RpcAuth::parse(
+            env_opt("MONEROD_RPC_AUTH").as_deref().unwrap_or("digest"),
+            env_opt("MONEROD_RPC_USER"),
+            env::var("MONEROD_RPC_PASSWORD").ok(),
+        )?;
 
-        let mk = |raw: Option<String>| -> Result<Option<EndpointConfig>, String> {
-            match raw {
-                None => Ok(None),
-                Some(r) => Ok(Some(EndpointConfig {
-                    url: normalize_url(&r)?,
-                    user: user.clone(),
-                    pass: pass.clone(),
-                })),
-            }
-        };
-
-        let restricted = mk(restricted_raw)?;
-        let unrestricted = mk(unrestricted_raw)?;
-        // If only an unrestricted URL is given it is also the primary endpoint.
-        if restricted.is_none() && unrestricted.is_some() {
-            // Keep the explicit unrestricted endpoint for extra calls; primary will use it.
-        }
+        let endpoint = |raw: String| normalize_url(&raw).map(|url| EndpointConfig { url });
+        let restricted = restricted_raw.map(endpoint).transpose()?;
+        let unrestricted = unrestricted_raw.map(endpoint).transpose()?;
 
         let proxy = env_opt("MONEROD_PROXY");
         if let Some(p) = &proxy {
@@ -142,6 +160,7 @@ impl Config {
         let max_body_kib = env_usize("MONERO_PRISM_MAX_BODY_KIB", 16)?.clamp(1, 1024);
 
         Ok(Config {
+            auth,
             bind,
             restricted,
             unrestricted,

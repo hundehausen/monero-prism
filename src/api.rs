@@ -46,6 +46,11 @@ impl ApiError {
             RpcError::Unsupported => ApiError::unsupported(
                 "this endpoint is not supported by the connected RPC endpoint",
             ),
+            RpcError::Http(401) => ApiError {
+                status: StatusCode::BAD_GATEWAY,
+                code: "daemon_auth_failed",
+                message: "Monero daemon authentication failed".into(),
+            },
             RpcError::Unreachable
             | RpcError::Timeout
             | RpcError::Http(_)

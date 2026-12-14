@@ -50,11 +50,11 @@ and port with the restricted RPC endpoint of your `monerod`.
 
 ```bash
 export MONEROD_RESTRICTED_URL=http://monerod.example:RESTRICTED_PORT
-export MONERO_PRISM_BIND=127.0.0.1:8081
+export MONERO_PRISM_BIND=127.0.0.1:8082
 cargo run --release
 ```
 
-Open <http://127.0.0.1:8081/>.
+Open <http://127.0.0.1:8082/>.
 
 To enable optional features, also set this variable before starting the explorer:
 
@@ -70,8 +70,9 @@ degraded network/altblock pages).
 
 ## Docker
 
-Pushing a SemVer tag such as `v0.1.0` or `0.1.0` publishes
-`ghcr.io/hundehausen/monero-prism:0.1.0`. To use it, skip the build below
+Pushing a SemVer tag such as `v0.1.0-alpha.1` or `0.1.0-alpha.1` publishes
+`ghcr.io/hundehausen/monero-prism:0.1.0-alpha.1` for `linux/amd64` and `linux/arm64`.
+To use it, skip the build below
 and replace `monero-prism` in `docker run` with that image reference.
 Prerelease tags keep their suffix. For build metadata, `1.2.3-rc.1+build.5`
 becomes `1.2.3-rc.1_build.5` in the image tag. The OCI version label keeps
@@ -81,15 +82,16 @@ Set `MONEROD_RESTRICTED_URL` to a URL reachable from inside the container.
 
 ```bash
 docker build -t monero-prism .
-docker run --rm -p 127.0.0.1:8081:8081 \
+docker run --rm -p 127.0.0.1:8082:8082 \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   --memory 256m --pids-limit 64 \
   -e MONEROD_RESTRICTED_URL \
+  -e MONEROD_RPC_USER -e MONEROD_RPC_PASSWORD -e MONEROD_RPC_AUTH \
   monero-prism
 ```
 
 For a daemon on the Docker host, either use `--network host` and bind
-`127.0.0.1:8081`, or point at the host/LAN address from inside the container.
+`127.0.0.1:8082`, or point at the host/LAN address from inside the container.
 The image is `scratch` with a single static binary (~1.6 MB on amd64), runs as
 UID/GID `65532`, needs no writable filesystem, and has a built-in `HEALTHCHECK`
 implemented by the binary itself (`monero-prism healthcheck`). Docker checks
@@ -103,15 +105,26 @@ docker buildx build --platform linux/amd64,linux/arm64 -t monero-prism .
 
 ## Configuration
 
+If `monerod` uses `--rpc-login`, pass the matching username and password to
+Prism at runtime. Both RPC endpoints use the same credentials. Leave both
+variables unset for anonymous access.
+
+Prism defaults to HTTP Digest and never falls back to Basic. If your proxy
+requires Basic, set `MONEROD_RPC_AUTH=basic` when upgrading. Move any credentials
+embedded in RPC URLs to the variables below. Use the final endpoint URL because
+Prism does not follow RPC redirects. Neither authentication method encrypts
+RPC traffic, so use HTTPS on untrusted networks.
+
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `MONEROD_RESTRICTED_URL` | — | Primary restricted RPC URL. |
 | `MONEROD_RPC_URL` | — | Fallback name for the primary URL when `MONEROD_RESTRICTED_URL` is unset. |
 | `MONEROD_UNRESTRICTED_URL` | — | Optional unrestricted RPC URL for alt blocks, peers and version. |
-| `MONEROD_RPC_USER` | — | Optional HTTP basic auth username for monerod RPC. |
-| `MONEROD_RPC_PASSWORD` | — | Optional HTTP basic auth password. |
+| `MONEROD_RPC_USER` | — | RPC username. Requires a password. |
+| `MONEROD_RPC_PASSWORD` | — | RPC password. Requires a username. |
+| `MONEROD_RPC_AUTH` | `digest` | `digest` for native monerod or `basic` for a Basic-auth proxy. |
 | `MONEROD_PROXY` | — | Optional proxy for reaching the daemon: `socks5://`, `socks5h://`, `http://` or `https://` (for example Tor `socks5://127.0.0.1:9050`). |
-| `MONERO_PRISM_BIND` | `127.0.0.1:8081` | Listen address (`ip:port`). Docker image overrides to `0.0.0.0:8081`. |
+| `MONERO_PRISM_BIND` | `127.0.0.1:8082` | Listen address (`ip:port`). Docker image overrides to `0.0.0.0:8082`. |
 | `MONERO_PRISM_CACHE_MIB` | `128` | Bounded in-memory cache budget in MiB. |
 | `MONERO_PRISM_DISABLE_TOOLS` | `false` | Set to `1`/`true` to disable all verification tool pages and routes. |
 | `MONERO_PRISM_MAX_CONCURRENCY` | `64` | Maximum in-flight HTTP requests handled at once. |
@@ -121,8 +134,7 @@ docker buildx build --platform linux/amd64,linux/arm64 -t monero-prism .
 | `MONERO_PRISM_MAX_BODY_KIB` | `16` | Request body cap for ordinary routes. Raw tx inspection has its own 2 MiB cap. |
 
 URLs without a scheme are treated as `http://...`. HTTPS remote nodes are
-verified against compiled-in Mozilla roots (`webpki-roots`). HTTP basic auth can
-also be embedded in the URL, but prefer the environment variables.
+verified against compiled-in Mozilla roots (`webpki-roots`).
 
 ## Modes and graceful degradation
 

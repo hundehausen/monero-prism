@@ -194,7 +194,7 @@ async fn shutdown_signal() {
 }
 
 fn healthcheck() -> i32 {
-    let bind = std::env::var("MONERO_PRISM_BIND").unwrap_or_else(|_| "127.0.0.1:8081".to_string());
+    let bind = std::env::var("MONERO_PRISM_BIND").unwrap_or_else(|_| "127.0.0.1:8082".to_string());
     let addr: SocketAddr = match bind.parse() {
         Ok(a) => a,
         Err(_) => return 1,
@@ -318,9 +318,12 @@ async fn run_server() -> Result<(), String> {
                 info.restricted
             );
         }
-        _ => {
-            println!("monero-prism · daemon probe failed; will retry on requests");
+        Ok(Err(rpc::RpcError::Http(401))) => {
+            eprintln!(
+                "monero-prism · daemon authentication failed (HTTP 401); check MONEROD_RPC_AUTH, MONEROD_RPC_USER and MONEROD_RPC_PASSWORD"
+            );
         }
+        _ => println!("monero-prism · daemon probe failed; will retry on requests"),
     }
     if state.rpc.extra_configured() {
         let ok = tokio::time::timeout(Duration::from_secs(6), state.rpc.probe_extra())

@@ -14,13 +14,14 @@ async fn serve(app: Router) -> String {
 }
 
 fn state(url: String, disable_tools: bool) -> AppState {
-    AppState::new(Config {
+    AppState::new(test_config(url, disable_tools)).unwrap()
+}
+
+fn test_config(url: String, disable_tools: bool) -> Config {
+    Config {
+        auth: config::RpcAuth::Anonymous,
         bind: "127.0.0.1:0".into(),
-        restricted: Some(config::EndpointConfig {
-            url,
-            user: None,
-            pass: None,
-        }),
+        restricted: Some(config::EndpointConfig { url }),
         unrestricted: None,
         proxy: None,
         cache_bytes: 1024 * 1024,
@@ -31,8 +32,91 @@ fn state(url: String, disable_tools: bool) -> AppState {
         request_timeout: Duration::from_secs(4),
         max_body_bytes: 1024,
         max_raw_tx_body_bytes: 4096,
-    })
-    .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn digest_retries_stale_challenge_once_and_preserves_rpc_body() {
+    let count = Arc::new(AtomicUsize::new(0));
+    let calls = count.clone();
+    let daemon = serve(Router::new().route("/node/json_rpc", post(move |headers: axum::http::HeaderMap, Json(body): Json<Value>| {
+        let n = calls.fetch_add(1, Ordering::SeqCst);
+        async move {
+            assert_eq!(body["method"], "get_info");
+            if n == 0 {
+                assert!(!headers.contains_key(header::AUTHORIZATION));
+            } else {
+                let auth = headers[header::AUTHORIZATION].to_str().unwrap();
+                assert!(auth.starts_with("Digest "));
+                assert!(auth.contains("uri=\"/node/json_rpc\""));
+                assert!(auth.contains(&format!("nonce=\"{n}\"")));
+                assert!(!auth.contains("local-test"));
+            }
+            if n == 2 {
+                return Json(json!({"result":{"status":"OK","height":10,"restricted":true}})).into_response();
+            }
+            let challenge = format!("Digest realm=\"monero-rpc\", nonce=\"{}\", algorithm=SHA-256, qop=\"auth\", stale={}", n+1, n>0);
+            (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, challenge)], "unauthorized").into_response()
+        }
+    }))).await;
+    let mut cfg = test_config(format!("{daemon}/node"), false);
+    cfg.auth =
+        config::RpcAuth::parse("digest", Some("prism".into()), Some("local-test".into())).unwrap();
+    let app = AppState::new(cfg).unwrap();
+    assert_eq!(app.rpc.get_info().await.unwrap().height, 10);
+    assert_eq!(count.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn basic_requires_opt_in_and_bad_credentials_stop_at_401() {
+    let daemon = serve(Router::new().route(
+        "/json_rpc",
+        post(|headers: axum::http::HeaderMap| async move {
+            if headers
+                .get(header::AUTHORIZATION)
+                .is_some_and(|h| h == "Basic dTpw")
+            {
+                return Json(json!({"result":{"status":"OK","height":10,"restricted":true}}))
+                    .into_response();
+            }
+            (
+                StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, "Basic realm=\"proxy\"")],
+            )
+                .into_response()
+        }),
+    ))
+    .await;
+    for (mode, password, success) in [
+        ("digest", "p", false),
+        ("basic", "p", true),
+        ("basic", "wrong", false),
+    ] {
+        let mut cfg = test_config(daemon.clone(), false);
+        cfg.auth = config::RpcAuth::parse(mode, Some("u".into()), Some(password.into())).unwrap();
+        let result = AppState::new(cfg).unwrap().rpc.get_info().await;
+        if success {
+            assert!(result.is_ok());
+        } else {
+            assert!(matches!(result, Err(rpc::RpcError::Http(401))));
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires an authenticated monerod configured via MONEROD_*"]
+async fn live_digest_concurrent_rpc() {
+    let cfg = Config::from_env().unwrap();
+    assert!(matches!(cfg.auth, config::RpcAuth::Digest { .. }));
+    let app = AppState::new(cfg).unwrap();
+    let (info, stats, hashes) = tokio::join!(
+        app.rpc.get_info(),
+        app.rpc.get_pool_stats(),
+        app.rpc.get_pool_hashes()
+    );
+    info.unwrap();
+    stats.unwrap();
+    hashes.unwrap();
 }
 
 #[tokio::test]

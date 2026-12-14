@@ -1,5 +1,6 @@
 use crate::cache::{Cache, json_size};
-use crate::config::{Config, EndpointConfig};
+use crate::config::{Config, EndpointConfig, RpcAuth};
+use reqwest::header::{AUTHORIZATION, HeaderValue, WWW_AUTHENTICATE};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -39,6 +40,7 @@ impl std::fmt::Display for RpcError {
         match self {
             RpcError::Unreachable => write!(f, "daemon unreachable"),
             RpcError::Timeout => write!(f, "daemon request timed out"),
+            RpcError::Http(401) => write!(f, "daemon authentication failed (HTTP 401)"),
             RpcError::Http(code) => write!(f, "daemon returned HTTP {code}"),
             RpcError::Daemon { code, message } => write!(f, "daemon error {code}: {message}"),
             RpcError::Unsupported => write!(f, "method not available on this daemon"),
@@ -332,8 +334,50 @@ struct OutsWrapper {
     status: String,
 }
 
+fn digest_header(
+    response: &reqwest::Response,
+    user: &str,
+    password: &str,
+    retry: bool,
+) -> Result<HeaderValue, RpcError> {
+    use http_auth::{ChallengeParser, DigestClient, PasswordParams, digest::Algorithm};
+    let mut challenge = response
+        .headers()
+        .get_all(WWW_AUTHENTICATE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(ChallengeParser::new)
+        .flatten()
+        .filter_map(|c| DigestClient::try_from(&c).ok())
+        .filter(|c| !retry || c.stale())
+        .max_by_key(|c| (c.algorithm() != Algorithm::Md5, !c.session()))
+        .ok_or(RpcError::Http(401))?;
+    let value = challenge
+        .respond(&PasswordParams {
+            username: user,
+            password,
+            method: "POST",
+            uri: response.url().path(),
+            body: None,
+        })
+        .map_err(|_| RpcError::Http(401))?;
+    let mut header = HeaderValue::from_str(&value).map_err(|_| RpcError::Http(401))?;
+    header.set_sensitive(true);
+    Ok(header)
+}
+
+fn transport_error(error: reqwest::Error) -> RpcError {
+    if error.is_timeout() {
+        RpcError::Timeout
+    } else {
+        RpcError::Unreachable
+    }
+}
+
 pub struct Rpc {
-    http: reqwest::Client,
+    auth: RpcAuth,
+    clients: std::sync::Mutex<Vec<reqwest::Client>>,
+    proxy: Option<reqwest::Proxy>,
     primary: EndpointConfig,
     unrestricted: Option<EndpointConfig>,
     primary_is_unrestricted: AtomicBool,
@@ -353,21 +397,17 @@ impl Rpc {
                 (None, None) => return Err("no monerod RPC endpoint configured".into()),
             };
 
-        let mut builder = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(cfg.rpc_timeout)
-            .pool_max_idle_per_host(cfg.max_rpc_inflight);
-        if let Some(proxy) = &cfg.proxy {
-            let p = reqwest::Proxy::all(proxy)
-                .map_err(|_| "could not configure MONEROD_PROXY".to_string())?;
-            builder = builder.proxy(p);
-        }
-        let http = builder
-            .build()
-            .map_err(|_| "could not build HTTP client".to_string())?;
+        let proxy = cfg
+            .proxy
+            .as_ref()
+            .map(reqwest::Proxy::all)
+            .transpose()
+            .map_err(|_| "could not configure MONEROD_PROXY".to_string())?;
 
         Ok(Rpc {
-            http,
+            auth: cfg.auth.clone(),
+            clients: Default::default(),
+            proxy,
             primary,
             unrestricted,
             primary_is_unrestricted: AtomicBool::new(primary_is_unrestricted),
@@ -392,43 +432,80 @@ impl Rpc {
         }
     }
 
-    fn apply_auth(
-        &self,
-        mut req: reqwest::RequestBuilder,
-        ep: &EndpointConfig,
-    ) -> reqwest::RequestBuilder {
-        if let Some(user) = &ep.user {
-            req = req.basic_auth(user, ep.pass.as_deref());
+    // monerod keeps the nonce on the connection. Lease one HTTP/1 pool per
+    // in-flight exchange so another request cannot take its connection.
+    fn client(&self) -> Result<reqwest::Client, RpcError> {
+        if let Some(client) = self.clients.lock().unwrap().pop() {
+            return Ok(client);
         }
-        req
+        let mut builder = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(self.timeout)
+            .pool_max_idle_per_host(1)
+            .redirect(reqwest::redirect::Policy::none());
+        if let Some(proxy) = &self.proxy {
+            builder = builder.proxy(proxy.clone());
+        }
+        builder.build().map_err(transport_error)
     }
 
-    async fn send_bytes(
+    async fn post(
         &self,
-        ep: &EndpointConfig,
-        url: String,
+        http: &reqwest::Client,
+        url: &str,
         body: &Value,
-    ) -> Result<Vec<u8>, RpcError> {
+    ) -> Result<reqwest::Response, RpcError> {
+        let request = http.post(url).json(body);
+        let (user, password) = match &self.auth {
+            RpcAuth::Anonymous => return request.send().await.map_err(transport_error),
+            RpcAuth::Basic { user, password } => {
+                return request
+                    .basic_auth(user, Some(password))
+                    .send()
+                    .await
+                    .map_err(transport_error);
+            }
+            RpcAuth::Digest { user, password } => (user, password),
+        };
+        let mut response = request
+            .try_clone()
+            .ok_or(RpcError::InvalidData)?
+            .send()
+            .await
+            .map_err(transport_error)?;
+        for retry in [false, true] {
+            if response.status() != 401 {
+                break;
+            }
+            let header = digest_header(&response, user, password, retry)?;
+            // Consume the challenge body before reusing the connection.
+            let mut remaining = 16 * 1024usize;
+            while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
+                remaining = remaining
+                    .checked_sub(chunk.len())
+                    .ok_or(RpcError::ResponseTooLarge)?;
+            }
+            response = request
+                .try_clone()
+                .ok_or(RpcError::InvalidData)?
+                .header(AUTHORIZATION, header)
+                .send()
+                .await
+                .map_err(transport_error)?;
+        }
+        Ok(response)
+    }
+
+    async fn send_bytes(&self, url: String, body: &Value) -> Result<Vec<u8>, RpcError> {
         let permit =
             match tokio::time::timeout(self.timeout, self.sem.clone().acquire_owned()).await {
                 Ok(Ok(p)) => p,
                 Ok(Err(_)) => return Err(RpcError::Unreachable),
                 Err(_) => return Err(RpcError::Timeout),
             };
-        let req = self
-            .http
-            .post(url)
-            .header("Content-Type", "application/json")
-            .json(body);
-        let req = self.apply_auth(req, ep);
+        let client = self.client()?;
         let result = tokio::time::timeout(self.timeout, async {
-            let mut resp = req.send().await.map_err(|e| {
-                if e.is_timeout() {
-                    RpcError::Timeout
-                } else {
-                    RpcError::Unreachable
-                }
-            })?;
+            let mut resp = self.post(&client, &url, body).await?;
             let status = resp.status();
             if !status.is_success() {
                 return Err(match status.as_u16() {
@@ -442,13 +519,7 @@ impl Rpc {
                 return Err(RpcError::ResponseTooLarge);
             }
             let mut bytes = Vec::new();
-            while let Some(chunk) = resp.chunk().await.map_err(|e| {
-                if e.is_timeout() {
-                    RpcError::Timeout
-                } else {
-                    RpcError::Unreachable
-                }
-            })? {
+            while let Some(chunk) = resp.chunk().await.map_err(transport_error)? {
                 if chunk.len() > MAX_RESPONSE_BYTES - bytes.len() {
                     return Err(RpcError::ResponseTooLarge);
                 }
@@ -457,6 +528,7 @@ impl Rpc {
             Ok(bytes)
         })
         .await;
+        self.clients.lock().unwrap().push(client);
         drop(permit);
         match result {
             Ok(v) => v,
@@ -472,7 +544,7 @@ impl Rpc {
     ) -> Result<T, RpcError> {
         let url = format!("{}/json_rpc", ep.url);
         let body = json!({ "jsonrpc": "2.0", "id": "0", "method": method, "params": params });
-        let bytes = self.send_bytes(ep, url, &body).await?;
+        let bytes = self.send_bytes(url, &body).await?;
         let env: RpcEnvelope = serde_json::from_slice(&bytes).map_err(|_| RpcError::InvalidData)?;
         if let Some(err) = env.error {
             return Err(classify_error(method, err));
@@ -489,7 +561,7 @@ impl Rpc {
         body: Value,
     ) -> Result<T, RpcError> {
         let url = format!("{}{}", ep.url, path);
-        let bytes = self.send_bytes(ep, url, &body).await?;
+        let bytes = self.send_bytes(url, &body).await?;
         let value: Value = serde_json::from_slice(&bytes).map_err(|_| RpcError::InvalidData)?;
         if let Some(err) = value.get("error") {
             return Err(classify_error(

@@ -382,6 +382,7 @@ pub fn map_rpc_message(e: &RpcError) -> String {
         RpcError::NotFound => "transaction or block not found".into(),
         RpcError::Unsupported => "this method is not available on the connected daemon".into(),
         RpcError::Busy => "the daemon is busy; try again shortly".into(),
+        RpcError::Http(401) => "Monero daemon authentication failed".into(),
         RpcError::Unreachable | RpcError::Timeout | RpcError::Http(_) => {
             "the Monero daemon could not be reached".into()
         }
