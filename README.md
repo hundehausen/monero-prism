@@ -15,7 +15,7 @@ explorer which is also safe to expose publicly or as a Tor onion service.
 [Run the published Docker image](#docker) on `linux/amd64` or `linux/arm64`:
 
 ```bash
-docker pull ghcr.io/hundehausen/monero-prism:0.1.0-alpha.2
+docker pull ghcr.io/hundehausen/monero-prism:latest
 ```
 
 ## What it does
@@ -81,8 +81,8 @@ degraded network/altblock pages).
 
 ## Docker
 
-The alpha is available from GitHub Container Registry. Use the versioned
-tag below. There is no `latest` tag for this release.
+Use `:latest` for the latest stable release from GitHub Container Registry,
+or pin `:0.1.0` as shown below. Prereleases never update `:latest`.
 
 Replace the example URL with a restricted RPC endpoint reachable from the
 container. If your node uses `--rpc-login`, export `MONEROD_RPC_USER` and
@@ -96,7 +96,7 @@ docker run --rm -p 127.0.0.1:8082:8082 \
   --memory 256m --pids-limit 64 \
   -e MONEROD_RESTRICTED_URL \
   -e MONEROD_RPC_USER -e MONEROD_RPC_PASSWORD -e MONEROD_RPC_AUTH \
-  ghcr.io/hundehausen/monero-prism:0.1.0-alpha.2
+  ghcr.io/hundehausen/monero-prism:0.1.0
 ```
 
 Open <http://127.0.0.1:8082/>.

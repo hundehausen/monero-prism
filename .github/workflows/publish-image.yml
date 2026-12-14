@@ -117,3 +117,12 @@ jobs:
               .["org.opencontainers.image.revision"] == env.GITHUB_SHA and
               .["org.opencontainers.image.source"] == (env.GITHUB_SERVER_URL + "/" + env.GITHUB_REPOSITORY)
             )'
+
+      - name: Promote stable image to latest and verify the manifest
+        run: |
+          [[ ${VERSION%%+*} != *-* ]] || exit 0
+          latest="${IMAGE%:*}:latest"
+          docker buildx imagetools inspect --raw "$IMAGE" > "$RUNNER_TEMP/version.json"
+          docker buildx imagetools create --tag "$latest" "$IMAGE"
+          docker buildx imagetools inspect --raw "$latest" > "$RUNNER_TEMP/latest.json"
+          cmp "$RUNNER_TEMP/version.json" "$RUNNER_TEMP/latest.json"
