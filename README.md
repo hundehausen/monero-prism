@@ -9,6 +9,12 @@ on disk, and ships as a tiny static binary on `scratch`.
 Built for self-hosters and Monero Suite deployments that want a hardened
 explorer which is also safe to expose publicly or as a Tor onion service.
 
+[Run the published Docker image](#docker) on `linux/amd64` or `linux/arm64`:
+
+```bash
+docker pull ghcr.io/hundehausen/monero-prism:0.1.0-alpha.1
+```
+
 ## What it does
 
 - **Blocks** — dashboard with network stats, latest blocks, paging, block detail
@@ -45,6 +51,8 @@ explorer which is also safe to expose publicly or as a Tor onion service.
 
 ## Quick start
 
+Use the [published Docker image](#docker) or run from source with Cargo.
+
 Set the RPC URL before starting the explorer. Replace the example hostname
 and port with the restricted RPC endpoint of your `monerod`.
 
@@ -70,25 +78,25 @@ degraded network/altblock pages).
 
 ## Docker
 
-Pushing a SemVer tag such as `v0.1.0-alpha.1` or `0.1.0-alpha.1` publishes
-`ghcr.io/hundehausen/monero-prism:0.1.0-alpha.1` for `linux/amd64` and `linux/arm64`.
-To use it, skip the build below
-and replace `monero-prism` in `docker run` with that image reference.
-Prerelease tags keep their suffix. For build metadata, `1.2.3-rc.1+build.5`
-becomes `1.2.3-rc.1_build.5` in the image tag. The OCI version label keeps
-the full SemVer string.
+The first alpha is available from GitHub Container Registry. Use the versioned
+tag below. There is no `latest` tag for this release.
 
-Set `MONEROD_RESTRICTED_URL` to a URL reachable from inside the container.
+Replace the example URL with a restricted RPC endpoint reachable from the
+container. If your node uses `--rpc-login`, export `MONEROD_RPC_USER` and
+`MONEROD_RPC_PASSWORD` before starting Prism. See [Configuration](#configuration).
 
 ```bash
-docker build -t monero-prism .
+export MONEROD_RESTRICTED_URL=http://monerod.example:18089
+
 docker run --rm -p 127.0.0.1:8082:8082 \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   --memory 256m --pids-limit 64 \
   -e MONEROD_RESTRICTED_URL \
   -e MONEROD_RPC_USER -e MONEROD_RPC_PASSWORD -e MONEROD_RPC_AUTH \
-  monero-prism
+  ghcr.io/hundehausen/monero-prism:0.1.0-alpha.1
 ```
+
+Open <http://127.0.0.1:8082/>.
 
 For a daemon on the Docker host, either use `--network host` and bind
 `127.0.0.1:8082`, or point at the host/LAN address from inside the container.
@@ -97,11 +105,23 @@ UID/GID `65532`, needs no writable filesystem, and has a built-in `HEALTHCHECK`
 implemented by the binary itself (`monero-prism healthcheck`). Docker checks
 process liveness at `/live`. Use `/health` for daemon readiness.
 
+### Build from source
+
+For a local build, run `docker build -t monero-prism .` and use `monero-prism`
+in place of the registry image in `docker run` above.
+
 Multi-arch build:
 
 ```bash
 docker buildx build --platform linux/amd64,linux/arm64 -t monero-prism .
 ```
+
+### Release tags
+
+Pushing a SemVer tag with or without a leading `v` publishes both architectures
+under one image tag. Prerelease tags keep their suffix. For build metadata,
+`1.2.3-rc.1+build.5` becomes `1.2.3-rc.1_build.5` in the image tag. The OCI
+version label keeps the full SemVer string.
 
 ## Configuration
 
