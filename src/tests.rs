@@ -236,14 +236,85 @@ async fn mempool_filters_all_hashes_before_loading_and_excludes_mined_transactio
 fn cache_replacement_and_eviction_charge_only_live_entries() {
     let cache = cache::Cache::new(512);
     let ttl = Duration::from_secs(60);
-    for k in ["a", "b", "c"] {
-        cache.insert(k, Arc::new(1u8), 128, ttl);
+    let keys = [
+        cache::CacheKey::HeaderHeight(1),
+        cache::CacheKey::HeaderHeight(2),
+        cache::CacheKey::HeaderHeight(3),
+    ];
+    for key in &keys {
+        cache.insert(key.clone(), Arc::new(1u8), 128, ttl);
     }
-    cache.insert("a", Arc::new(2u8), 256, ttl);
-    cache.insert("d", Arc::new(3u8), 128, ttl);
-    assert!(cache.get::<u8>("b").is_none());
-    assert_eq!(*cache.get::<u8>("a").unwrap(), 2);
+    cache.insert(keys[0].clone(), Arc::new(2u8), 256, ttl);
+    cache.insert(cache::CacheKey::HeaderHeight(4), Arc::new(3u8), 128, ttl);
+    assert!(cache.get::<u8>(&keys[1]).is_none());
+    assert_eq!(*cache.get::<u8>(&keys[0]).unwrap(), 2);
     assert_eq!((cache.stats().bytes, cache.stats().evictions), (512, 1));
+}
+
+#[test]
+fn cache_expiry_prunes_without_lookup_or_full_scan() {
+    let cache = cache::Cache::new(1024);
+    let short = Duration::from_millis(20);
+    let long = Duration::from_secs(60);
+    cache.insert(cache::CacheKey::Info, Arc::new(1u8), 128, short);
+    cache.insert(cache::CacheKey::Fee, Arc::new(2u8), 256, long);
+    std::thread::sleep(Duration::from_millis(40));
+    assert!(cache.get::<u8>(&cache::CacheKey::Info).is_none());
+    assert_eq!(cache.stats().entries, 1);
+
+    cache.insert(cache::CacheKey::Info, Arc::new(3u8), 128, short);
+    std::thread::sleep(Duration::from_millis(40));
+    cache.insert(cache::CacheKey::Fee, Arc::new(4u8), 256, long);
+    assert_eq!((cache.stats().entries, cache.stats().bytes), (1, 256));
+}
+
+#[test]
+fn cache_shards_keep_global_budget_bounded() {
+    let max = 32 * 1024 * 1024;
+    let cache = cache::Cache::new(max);
+    for height in 0..64u64 {
+        cache.insert(
+            cache::CacheKey::HeaderHeight(height),
+            Arc::new(height),
+            1024 * 1024,
+            Duration::from_secs(60),
+        );
+    }
+    let stats = cache.stats();
+    assert!(stats.bytes <= max);
+    assert!(stats.entries <= 32);
+    assert!(stats.evictions > 0);
+    assert_eq!(stats.max_bytes, max);
+}
+
+#[tokio::test]
+async fn cache_coalesces_concurrent_misses() {
+    let cache = Arc::new(cache::Cache::new(1024 * 1024));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut tasks = Vec::new();
+    for _ in 0..8 {
+        let cache = cache.clone();
+        let calls = calls.clone();
+        tasks.push(tokio::spawn(async move {
+            let value = cache
+                .get_or_load::<u64, (), _, _>(
+                    cache::CacheKey::Info,
+                    Duration::from_secs(5),
+                    || async {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(30)).await;
+                        Ok((Arc::new(42u64), 128))
+                    },
+                )
+                .await
+                .unwrap();
+            *value
+        }));
+    }
+    for task in tasks {
+        assert_eq!(task.await.unwrap(), 42);
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
 #[test]

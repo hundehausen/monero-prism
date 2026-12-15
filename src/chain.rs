@@ -1,3 +1,4 @@
+use crate::cache::CacheKey;
 use crate::config::VERSION;
 use crate::crypto;
 use crate::format::{
@@ -406,11 +407,23 @@ pub struct MempoolBase {
 }
 
 pub async fn mempool_base(state: &AppState, filter: &str) -> Result<Arc<MempoolBase>, RpcError> {
-    if filter.is_empty()
-        && let Some(v) = state.cache.get::<MempoolBase>("mempool:base")
-    {
+    let cacheable = filter.is_empty();
+    if cacheable && let Some(v) = state.cache.get::<MempoolBase>(&CacheKey::MempoolBase) {
         return Ok(v);
     }
+    let _flight_guard = if cacheable {
+        let guard = state
+            .cache
+            .flight(&CacheKey::MempoolBase)
+            .lock_owned()
+            .await;
+        if let Some(v) = state.cache.get::<MempoolBase>(&CacheKey::MempoolBase) {
+            return Ok(v);
+        }
+        Some(guard)
+    } else {
+        None
+    };
     let (stats_res, hashes_res) =
         tokio::join!(state.rpc.get_pool_stats(), state.rpc.get_pool_hashes());
     let stats = stats_res?;
@@ -507,11 +520,11 @@ pub async fn mempool_base(state: &AppState, filter: &str) -> Result<Arc<MempoolB
         received_time_available,
         warning,
     });
-    if !filter.is_empty() || base.warning.is_some() {
+    if !cacheable || base.warning.is_some() {
         return Ok(base);
     }
     state.cache.insert(
-        "mempool:base",
+        CacheKey::MempoolBase,
         base.clone(),
         base.txs.len() * 320 + 1024,
         Duration::from_secs(5),

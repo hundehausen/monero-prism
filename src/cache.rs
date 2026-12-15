@@ -1,23 +1,168 @@
 use serde::Serialize;
 use std::any::Any;
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeSet, HashMap};
+use std::future::Future;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
+use tokio::sync::Mutex as AsyncMutex;
 
-struct Entry {
+const TARGET_SHARD_BYTES: usize = 16 * 1024 * 1024;
+const MAX_SHARDS: usize = 16;
+
+/// Typed cache keys shared by the cache and single-flight coordinator.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum CacheKey {
+    Info,
+    InfoExtra,
+    ExtraDown,
+    HeaderHeight(u64),
+    HeaderHash(String),
+    HeaderLast,
+    HeadersRange {
+        start: u64,
+        end: u64,
+    },
+    BlockHeight(u64),
+    BlockHash(String),
+    Tx(String),
+    /// Request-coalescing key for batched transaction lookups; never cached.
+    TxBatch(String),
+    PoolStats,
+    PoolHashes,
+    Fee,
+    Outs(String),
+    AltHeaderHash(String),
+    AltBlocks,
+    MempoolBase,
+}
+
+struct Node {
+    key: CacheKey,
     value: Box<dyn Any + Send + Sync>,
     bytes: usize,
     expires: Instant,
-    seq: u64,
+    id: u64,
+    prev: Option<usize>,
+    next: Option<usize>,
 }
 
-struct Inner {
-    map: HashMap<String, Entry>,
+struct Shard {
+    max_bytes: usize,
+    map: HashMap<CacheKey, usize>,
+    nodes: Vec<Option<Node>>,
+    free: Vec<usize>,
+    head: Option<usize>,
+    tail: Option<usize>,
+    expiry: BTreeSet<(Instant, u64, usize)>,
+    next_id: u64,
     bytes: usize,
-    seq: u64,
+    entries: usize,
     hits: u64,
     misses: u64,
     evictions: u64,
+}
+
+impl Shard {
+    fn new(max_bytes: usize) -> Shard {
+        Shard {
+            max_bytes,
+            map: HashMap::new(),
+            nodes: Vec::new(),
+            free: Vec::new(),
+            head: None,
+            tail: None,
+            expiry: BTreeSet::new(),
+            next_id: 0,
+            bytes: 0,
+            entries: 0,
+            hits: 0,
+            misses: 0,
+            evictions: 0,
+        }
+    }
+
+    fn unlink(&mut self, slot: usize, prev: Option<usize>, next: Option<usize>) {
+        match prev {
+            Some(prev_slot) => {
+                if let Some(node) = self.nodes[prev_slot].as_mut() {
+                    node.next = next;
+                }
+            }
+            None => self.head = next,
+        }
+        match next {
+            Some(next_slot) => {
+                if let Some(node) = self.nodes[next_slot].as_mut() {
+                    node.prev = prev;
+                }
+            }
+            None => self.tail = prev,
+        }
+        if let Some(node) = self.nodes[slot].as_mut() {
+            node.prev = None;
+            node.next = None;
+        }
+    }
+
+    fn link_front(&mut self, slot: usize) {
+        let old_head = self.head;
+        if let Some(node) = self.nodes[slot].as_mut() {
+            node.prev = None;
+            node.next = old_head;
+        }
+        if let Some(head_slot) = old_head
+            && let Some(node) = self.nodes[head_slot].as_mut()
+        {
+            node.prev = Some(slot);
+        }
+        self.head = Some(slot);
+        if self.tail.is_none() {
+            self.tail = Some(slot);
+        }
+    }
+
+    fn touch(&mut self, slot: usize) {
+        if self.head == Some(slot) {
+            return;
+        }
+        let (prev, next) = match self.nodes.get(slot).and_then(Option::as_ref) {
+            Some(node) => (node.prev, node.next),
+            None => return,
+        };
+        self.unlink(slot, prev, next);
+        self.link_front(slot);
+    }
+
+    fn remove_slot(&mut self, slot: usize) -> Option<Node> {
+        let node = self.nodes.get_mut(slot)?.take()?;
+        self.map.remove(&node.key);
+        self.expiry.remove(&(node.expires, node.id, slot));
+        self.unlink(slot, node.prev, node.next);
+        self.bytes = self.bytes.saturating_sub(node.bytes);
+        self.entries = self.entries.saturating_sub(1);
+        self.free.push(slot);
+        Some(node)
+    }
+
+    fn purge_expired(&mut self, now: Instant) {
+        while let Some((expires, id, slot)) = self.expiry.first().cloned() {
+            if expires > now {
+                break;
+            }
+            let live = self
+                .nodes
+                .get(slot)
+                .and_then(Option::as_ref)
+                .is_some_and(|node| node.id == id && node.expires == expires);
+            if live {
+                self.remove_slot(slot);
+            } else {
+                self.expiry.remove(&(expires, id, slot));
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -32,75 +177,94 @@ pub struct CacheStats {
 
 /// A small bounded in-memory cache. Every value is type-erased so one byte
 /// budget covers everything the explorer remembers.
+///
+/// Keys are sharded to reduce lock contention while the sum of shard budgets
+/// still enforces the global byte cap. Each shard tracks LRU order in O(1) and
+/// expiry in O(log n), avoiding full-table scans on insert or eviction.
 pub struct Cache {
-    inner: Mutex<Inner>,
+    shards: Box<[Mutex<Shard>]>,
     max_bytes: usize,
+    flights: Mutex<HashMap<CacheKey, Weak<AsyncMutex<()>>>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 impl Cache {
     pub fn new(max_bytes: usize) -> Cache {
+        let shard_count = (max_bytes / TARGET_SHARD_BYTES)
+            .clamp(1, MAX_SHARDS)
+            .next_power_of_two()
+            .min(MAX_SHARDS);
+        let base_budget = max_bytes / shard_count;
+        let remainder = max_bytes % shard_count;
+        let shards = (0..shard_count)
+            .map(|index| {
+                let budget = base_budget + usize::from(index < remainder);
+                Mutex::new(Shard::new(budget))
+            })
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
         Cache {
-            inner: Mutex::new(Inner {
-                map: HashMap::new(),
-                bytes: 0,
-                seq: 0,
-                hits: 0,
-                misses: 0,
-                evictions: 0,
-            }),
+            shards,
             max_bytes,
+            flights: Mutex::new(HashMap::new()),
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, Inner> {
-        match self.inner.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
+    fn shard_for(&self, key: &CacheKey) -> &Mutex<Shard> {
+        if self.shards.len() == 1 {
+            return &self.shards[0];
         }
+        let mut hasher = DefaultHasher::new();
+        key.hash(&mut hasher);
+        &self.shards[(hasher.finish() as usize) % self.shards.len()]
     }
 
     /// Fetch a cached `Arc<T>`. Returns `None` when absent, expired or of a
     /// different type under the same key.
-    pub fn get<T: Any + Send + Sync>(&self, key: &str) -> Option<Arc<T>> {
+    pub fn get<T: Any + Send + Sync>(&self, key: &CacheKey) -> Option<Arc<T>> {
+        let mut shard = lock(self.shard_for(key));
         let now = Instant::now();
-        let mut inner = self.lock();
-        let expired = match inner.map.get(key) {
-            Some(e) => e.expires <= now,
-            None => {
-                inner.misses += 1;
-                return None;
-            }
+        let Some(slot) = shard.map.get(key).copied() else {
+            shard.misses = shard.misses.saturating_add(1);
+            return None;
         };
+        let expired = shard
+            .nodes
+            .get(slot)
+            .and_then(Option::as_ref)
+            .is_some_and(|node| node.expires <= now);
         if expired {
-            if let Some(e) = inner.map.remove(key) {
-                inner.bytes = inner.bytes.saturating_sub(e.bytes);
-            }
-            inner.misses += 1;
+            shard.remove_slot(slot);
+            shard.misses = shard.misses.saturating_add(1);
             return None;
         }
-        inner.seq += 1;
-        let seq = inner.seq;
-        let found = match inner.map.get_mut(key) {
-            Some(e) => match e.value.downcast_ref::<Arc<T>>() {
-                Some(v) => {
-                    e.seq = seq;
-                    Some(v.clone())
-                }
-                None => None,
-            },
-            None => None,
-        };
-        if found.is_some() {
-            inner.hits += 1;
-        } else {
-            inner.misses += 1;
+        let found = shard
+            .nodes
+            .get(slot)
+            .and_then(Option::as_ref)
+            .and_then(|node| node.value.downcast_ref::<Arc<T>>())
+            .cloned();
+        match found {
+            Some(value) => {
+                shard.touch(slot);
+                shard.hits = shard.hits.saturating_add(1);
+                Some(value)
+            }
+            None => {
+                shard.misses = shard.misses.saturating_add(1);
+                None
+            }
         }
-        found
     }
 
     pub fn insert<T: Any + Send + Sync>(
         &self,
-        key: &str,
+        key: CacheKey,
         value: Arc<T>,
         bytes: usize,
         ttl: Duration,
@@ -112,63 +276,117 @@ impl Cache {
         if bytes > self.max_bytes {
             return;
         }
-        let boxed: Box<dyn Any + Send + Sync> = Box::new(value);
+        let mut shard = lock(self.shard_for(&key));
+        if bytes > shard.max_bytes {
+            return;
+        }
         let now = Instant::now();
-        let mut inner = self.lock();
-        if let Some(old) = inner.map.remove(key) {
-            inner.bytes = inner.bytes.saturating_sub(old.bytes);
+        shard.purge_expired(now);
+        if let Some(slot) = shard.map.get(&key).copied() {
+            shard.remove_slot(slot);
         }
-        let expired: Vec<String> = inner
-            .map
-            .iter()
-            .filter(|(_, e)| e.expires <= now)
-            .map(|(k, _)| k.clone())
-            .collect();
-        for k in expired {
-            if let Some(e) = inner.map.remove(&k) {
-                inner.bytes = inner.bytes.saturating_sub(e.bytes);
+        while shard.bytes.saturating_add(bytes) > shard.max_bytes {
+            let Some(tail) = shard.tail else {
+                break;
+            };
+            if shard.remove_slot(tail).is_some() {
+                shard.evictions = shard.evictions.saturating_add(1);
+            } else {
+                break;
             }
         }
-        while inner.bytes.saturating_add(bytes) > self.max_bytes && !inner.map.is_empty() {
-            let victim = inner
-                .map
-                .iter()
-                .min_by_key(|(_, e)| (e.seq, e.expires))
-                .map(|(k, _)| k.clone());
-            match victim {
-                Some(k) => {
-                    if let Some(e) = inner.map.remove(&k) {
-                        inner.bytes = inner.bytes.saturating_sub(e.bytes);
-                        inner.evictions += 1;
-                    }
-                }
-                None => break,
-            }
+        if shard.bytes.saturating_add(bytes) > shard.max_bytes {
+            return;
         }
-        inner.seq += 1;
-        let seq = inner.seq;
-        inner.map.insert(
-            key.to_string(),
-            Entry {
-                value: boxed,
-                bytes,
-                expires: now + ttl,
-                seq,
-            },
-        );
-        inner.bytes = inner.bytes.saturating_add(bytes);
+        shard.next_id = shard.next_id.saturating_add(1);
+        let id = shard.next_id;
+        let expires = now + ttl;
+        let node = Node {
+            key,
+            value: Box::new(value),
+            bytes,
+            expires,
+            id,
+            prev: None,
+            next: None,
+        };
+        let slot = match shard.free.pop() {
+            Some(slot) => {
+                let map_key = node.key.clone();
+                shard.nodes[slot] = Some(node);
+                shard.map.insert(map_key, slot);
+                slot
+            }
+            None => {
+                let map_key = node.key.clone();
+                shard.nodes.push(Some(node));
+                let slot = shard.nodes.len() - 1;
+                shard.map.insert(map_key, slot);
+                slot
+            }
+        };
+        shard.link_front(slot);
+        shard.expiry.insert((expires, id, slot));
+        shard.bytes = shard.bytes.saturating_add(bytes);
+        shard.entries = shard.entries.saturating_add(1);
+    }
+
+    /// Run a single loader for concurrent misses of the same key and cache the
+    /// successful result. Waiters re-check the cache after acquiring the flight.
+    pub async fn get_or_load<T, E, F, Fut>(
+        &self,
+        key: CacheKey,
+        ttl: Duration,
+        load: F,
+    ) -> Result<Arc<T>, E>
+    where
+        T: Any + Send + Sync,
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<(Arc<T>, usize), E>>,
+    {
+        if let Some(value) = self.get::<T>(&key) {
+            return Ok(value);
+        }
+        let flight = self.flight(&key);
+        let _guard = flight.lock_owned().await;
+        if let Some(value) = self.get::<T>(&key) {
+            return Ok(value);
+        }
+        let (value, bytes) = load().await?;
+        self.insert(key, value.clone(), bytes, ttl);
+        Ok(value)
+    }
+
+    // Only active requests keep a strong reference. Cancellation releases the lock too.
+    pub fn flight(&self, key: &CacheKey) -> Arc<AsyncMutex<()>> {
+        let mut flights = lock(&self.flights);
+        if let Some(lock) = flights.get(key).and_then(Weak::upgrade) {
+            return lock;
+        }
+        flights.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::new(AsyncMutex::new(()));
+        flights.insert(key.clone(), Arc::downgrade(&lock));
+        lock
     }
 
     pub fn stats(&self) -> CacheStats {
-        let inner = self.lock();
-        CacheStats {
-            entries: inner.map.len(),
-            bytes: inner.bytes,
+        let mut stats = CacheStats {
+            entries: 0,
+            bytes: 0,
             max_bytes: self.max_bytes,
-            hits: inner.hits,
-            misses: inner.misses,
-            evictions: inner.evictions,
+            hits: 0,
+            misses: 0,
+            evictions: 0,
+        };
+        for shard in &self.shards {
+            let shard = lock(shard);
+            stats.entries = stats.entries.saturating_add(shard.entries);
+            stats.bytes = stats.bytes.saturating_add(shard.bytes);
+            stats.hits = stats.hits.saturating_add(shard.hits);
+            stats.misses = stats.misses.saturating_add(shard.misses);
+            stats.evictions = stats.evictions.saturating_add(shard.evictions);
         }
+        stats
     }
 }
 
