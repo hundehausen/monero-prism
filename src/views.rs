@@ -47,16 +47,27 @@ pub struct NetworkView {
     pub block_weight: u64,
     pub target_block_time: u64,
     pub tx_count: u64,
-    pub database_size: u64,
-    pub database_size_display: String,
-    pub synchronized: bool,
-    pub busy_syncing: bool,
-    pub offline: bool,
-    pub restricted: bool,
-    pub unrestricted_available: bool,
-    pub incoming_connections: u64,
-    pub outgoing_connections: u64,
-    pub peer_count: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub database_size: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub database_size_display: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub synchronized: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub busy_syncing: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offline: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restricted: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unrestricted_available: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub incoming_connections: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outgoing_connections: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub node_version: Option<String>,
     pub mempool_txs: u64,
     pub mempool_bytes: Option<u64>,
@@ -67,6 +78,10 @@ pub struct NetworkView {
     pub fee_base_per_byte: Option<String>,
     pub fee_base_xmr_per_kb: Option<String>,
     pub fee_tiers: Vec<FeeTierView>,
+    #[serde(skip)]
+    pub public_mode: bool,
+    #[serde(skip)]
+    pub service_degraded: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]

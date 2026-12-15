@@ -43,6 +43,8 @@ pub struct Config {
     pub proxy: Option<String>,
     pub cache_bytes: usize,
     pub disable_tools: bool,
+    pub public_mode: bool,
+    pub hide_mempool_times: bool,
     pub max_concurrency: usize,
     pub max_rpc_inflight: usize,
     pub rpc_timeout: Duration,
@@ -158,6 +160,8 @@ impl Config {
         let request_timeout_secs =
             env_usize("MONERO_PRISM_REQUEST_TIMEOUT_SECS", 25)?.clamp(1, 600);
         let max_body_kib = env_usize("MONERO_PRISM_MAX_BODY_KIB", 16)?.clamp(1, 1024);
+        let public_mode = env_bool("MONERO_PRISM_PUBLIC_MODE");
+        let hide_mempool_times = public_mode || env_bool("MONERO_PRISM_HIDE_MEMPOOL_TIMES");
 
         Ok(Config {
             auth,
@@ -169,6 +173,8 @@ impl Config {
                 .checked_mul(1024 * 1024)
                 .ok_or("MONERO_PRISM_CACHE_MIB is too large")?,
             disable_tools: env_bool("MONERO_PRISM_DISABLE_TOOLS"),
+            public_mode,
+            hide_mempool_times,
             max_concurrency,
             max_rpc_inflight,
             rpc_timeout: Duration::from_secs(rpc_timeout_secs as u64),

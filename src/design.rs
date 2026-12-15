@@ -67,16 +67,20 @@ pub struct Node {
     pub extra: bool,
     pub offline: bool,
     pub synced: bool,
+    pub public_mode: bool,
+    pub degraded: bool,
 }
 
 impl From<&NetworkView> for Node {
     fn from(net: &NetworkView) -> Self {
         Self {
             name: net.network.clone(),
-            restricted: net.restricted,
-            extra: net.unrestricted_available,
-            offline: net.offline,
-            synced: net.synchronized,
+            restricted: net.restricted.unwrap_or(false),
+            extra: net.unrestricted_available.unwrap_or(false),
+            offline: net.offline.unwrap_or(false),
+            synced: net.synchronized.unwrap_or(false),
+            public_mode: net.public_mode,
+            degraded: net.service_degraded,
         }
     }
 }
@@ -136,7 +140,11 @@ fn layout(
                 }
                 main id="main" class="container" {
                     @if let Some(n) = &network {
-                        @if n.offline {
+                        @if n.public_mode {
+                            @if n.degraded {
+                                p class="notice warn" { "The explorer is temporarily unavailable or catching up. Recent data may be missing." }
+                            }
+                        } @else if n.offline {
                             p class="notice warn" { "Node offline. Blocks and confirmations may be out of date." }
                         } @else if !n.synced {
                             p class="notice warn" { "Node syncing. Recent blocks and transactions may be missing." }
@@ -147,12 +155,14 @@ fn layout(
                 footer class="site-footer" {
                     div class="footer-inner" {
                         span { "monero-prism v" (VERSION)
-                            @if let Some(n) = &network {
-                                " · " (match (n.restricted,n.extra) {
-                                    (true,true) => "Restricted + unrestricted RPC",
-                                    (true,false) => "Restricted RPC",
-                                    _ => "Unrestricted RPC",
-                                })
+                            @if !network.as_ref().is_some_and(|n| n.public_mode) {
+                                @if let Some(n) = &network {
+                                    " · " (match (n.restricted,n.extra) {
+                                        (true,true) => "Restricted + unrestricted RPC",
+                                        (true,false) => "Restricted RPC",
+                                        _ => "Unrestricted RPC",
+                                    })
+                                }
                             }
                         }
                         span { "No JavaScript · No tracking or cookies · No external assets" }
@@ -330,7 +340,7 @@ pub fn home_page(
     let content = html! {
         div class="panel-head" {
             h1 class="overview" { "Monero " (net.network) }
-            @if net.synchronized && !net.offline {
+            @if !net.public_mode && net.synchronized == Some(true) && net.offline != Some(true) {
                 span class="sync" { "Synchronized" }
             }
             (refresh_controls(interval, if page != 0 { "" } else if live { "/" } else { "/?live=1" }))
@@ -394,17 +404,19 @@ pub fn home_page(
                         dd { (net.block_reward_xmr) " XMR" }
                         dt { "Block weight" }
                         dd { (commas(net.block_weight as u128)) }
-                        @if net.unrestricted_available {
+                        @if !net.public_mode && net.unrestricted_available == Some(true) {
                             dt { "Peers" }
-                            dd { (net.peer_count) " (" (net.incoming_connections) " in / " (net.outgoing_connections) " out)" }
+                            dd { (net.peer_count.unwrap_or(0)) " (" (net.incoming_connections.unwrap_or(0)) " in / " (net.outgoing_connections.unwrap_or(0)) " out)" }
                         }
-                        @if let Some(v) = &net.node_version {
-                            dt { "Node version" }
-                            dd { (v) }
-                        }
-                        @if net.database_size > 0 {
-                            dt { "Database" }
-                            dd { (net.database_size_display) }
+                        @if !net.public_mode {
+                            @if let Some(v) = &net.node_version {
+                                dt { "Node version" }
+                                dd { (v) }
+                            }
+                            @if let Some(_size) = net.database_size.filter(|size| *size > 0) {
+                                dt { "Database" }
+                                dd { (net.database_size_display.as_deref().unwrap_or("—")) }
+                            }
                         }
                         dt { "Total txs" }
                         dd { (commas(net.tx_count as u128)) }
@@ -1327,7 +1339,12 @@ pub fn error_page(
     HtmlPage::status(status, layout(title, network, "", tools_enabled, content))
 }
 
-pub fn api_docs_page(network: Option<Node>, tools_enabled: bool) -> HtmlPage {
+pub fn api_docs_page(
+    network: Option<Node>,
+    tools_enabled: bool,
+    public_mode: bool,
+    hide_mempool_times: bool,
+) -> HtmlPage {
     let content = html! {
         div class="page-head" {
             div {
@@ -1347,13 +1364,15 @@ pub fn api_docs_page(network: Option<Node>, tools_enabled: bool) -> HtmlPage {
                 dd { "200 OK · 400 invalid argument · 404 not found · 502 daemon unreachable or unusable · 503 unsupported on this node" }
                 dt { "Amounts" }
                 dd { "Piconero amounts are integer strings; XMR amounts are decimal strings. 1 XMR = 1,000,000,000,000 Piconero." }
-                dt { "Deployment" }
-                dd {
-                    @if let Some(net) = &network {
-                        (net.name) " · " @if net.restricted { "restricted RPC" } @else { "unrestricted RPC" }
-                        @if net.extra { " · unrestricted endpoint available" }
-                    } @else {
-                        "Node unavailable"
+                @if !public_mode {
+                    dt { "Deployment" }
+                    dd {
+                        @if let Some(net) = &network {
+                            (net.name) " · " @if net.restricted { "restricted RPC" } @else { "unrestricted RPC" }
+                            @if net.extra { " · unrestricted endpoint available" }
+                        } @else {
+                            "Node unavailable"
+                        }
                     }
                 }
             }
@@ -1379,7 +1398,7 @@ pub fn api_docs_page(network: Option<Node>, tools_enabled: bool) -> HtmlPage {
                         tr { td class="mono" { "GET" } td class="mono" { "/api/v1/transactions?page=&limit=&offset=" } td { "Block at tip - page. Use height instead of page with next_offset to stay on one block. Limit max 50." } }
                         tr { td class="mono" { "GET" } td class="mono" { "/api/v1/rawblock/{height-or-hash}" } td { "Raw serialized block blob as hex." } }
                         tr { td class="mono" { "GET" } td class="mono" { "/api/v1/rawtransaction/{hash}" } td { "Raw serialized transaction as hex, when the node holds it." } }
-                        tr { td class="mono" { "GET" } td class="mono" { "/api/v1/mempool?sort=&order=&q=&limit=" } td { "First 250 hashes matching q, then sort=fee_rate|fee|size|time, order=asc|desc, limit max 250." } }
+                        tr { td class="mono" { "GET" } td class="mono" { "/api/v1/mempool?sort=&order=&q=&limit=" } td { "First 250 hashes matching q, then sort=fee_rate|fee|size" @if !hide_mempool_times { "|time" } ", order=asc|desc, limit max 250." } }
                         tr { td class="mono" { "GET" } td class="mono" { "/api/v1/search/{query}" } td { "Resolve a block height, block hash or transaction hash." } }
                         tr { td class="mono" { "GET" } td class="mono" { "/api/v1/version" } td { "Explorer and API version." } }
                     }
@@ -1389,7 +1408,12 @@ pub fn api_docs_page(network: Option<Node>, tools_enabled: bool) -> HtmlPage {
         section class="panel" {
             h2 class="panel-title" { "Also" }
             p class="small muted" {
-                "GET " a class="mono" href="/health" { "/health" } " reports daemon readiness and cache counters. GET /live checks process liveness. Verification tools are HTML-only because they accept secrets."
+                "GET " a class="mono" href="/health" { "/health" }
+                @if public_mode {
+                    " reports readiness and network status. GET /live checks process liveness. Verification tools are HTML-only because they accept secrets."
+                } @else {
+                    " reports daemon readiness and cache counters. GET /live checks process liveness. Verification tools are HTML-only because they accept secrets."
+                }
             }
         }
     };

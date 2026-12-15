@@ -26,6 +26,8 @@ fn test_config(url: String, disable_tools: bool) -> Config {
         proxy: None,
         cache_bytes: 1024 * 1024,
         disable_tools,
+        public_mode: false,
+        hide_mempool_times: false,
         max_concurrency: 2,
         max_rpc_inflight: 2,
         rpc_timeout: Duration::from_secs(2),
@@ -476,4 +478,223 @@ async fn missing_hash_list_is_not_an_empty_pool() {
             .body
             .contains("The mempool is empty.")
     );
+}
+
+#[tokio::test]
+async fn public_mode_strips_node_metadata_and_health_telemetry() {
+    let daemon = serve(
+        Router::new()
+            .route(
+                "/json_rpc",
+                post(|Json(body): Json<Value>| async move {
+                    Json(match body["method"].as_str().unwrap() {
+                        "get_info" => json!({"result":{
+                            "status":"OK","restricted":false,"height":10,
+                            "top_block_hash":"a".repeat(64),"tx_count":42,
+                            "database_size":123456789,
+                            "incoming_connections_count":5,
+                            "outgoing_connections_count":7,
+                            "version":"0.18.9.9-release",
+                            "synchronized":true,"busy_syncing":false,"offline":false,
+                            "difficulty":120000,"target":120
+                        }}),
+                        "get_last_block_header" => json!({"result":{"status":"OK","block_header":{
+                            "height":9,"timestamp":1700000000,"reward":1000000000000u64,
+                            "block_size":1234,"block_weight":1234,"difficulty":120000
+                        }}}),
+                        "get_fee_estimate" => {
+                            json!({"result":{"status":"OK","fee":1000,"fees":[]}})
+                        }
+                        "get_block_headers_range" => json!({"result":{"status":"OK","headers":[]}}),
+                        _ => json!({"error":{"code":-5,"message":"unavailable"}}),
+                    })
+                }),
+            )
+            .route(
+                "/get_transaction_pool_stats",
+                post(|| async { Json(json!({"status":"OK","pool_stats":{"txs_total":0}})) }),
+            )
+            .route(
+                "/get_transaction_pool_hashes",
+                post(|| async { Json(json!({"status":"OK","tx_hashes":[]})) }),
+            ),
+    )
+    .await;
+    let mut cfg = test_config(daemon, false);
+    cfg.public_mode = true;
+    let app = AppState::new(cfg).unwrap();
+    let base = serve(build_router(app)).await;
+    let client = rpc::http_client_builder().build().unwrap();
+
+    let info = client
+        .get(format!("{base}/api/v1/networkinfo"))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(info["network"], "mainnet");
+    assert_eq!(info["height"], 9);
+    for key in [
+        "database_size",
+        "database_size_display",
+        "synchronized",
+        "busy_syncing",
+        "offline",
+        "restricted",
+        "unrestricted_available",
+        "incoming_connections",
+        "outgoing_connections",
+        "peer_count",
+        "node_version",
+    ] {
+        assert!(info.get(key).is_none(), "{key} leaked in networkinfo");
+    }
+
+    let health = client
+        .get(format!("{base}/health"))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(health["status"], "ok");
+    assert_eq!(health["daemon_ok"], true);
+    assert_eq!(health["network"], "mainnet");
+    for key in [
+        "restricted",
+        "unrestricted_available",
+        "cache",
+        "tools_enabled",
+    ] {
+        assert!(health.get(key).is_none(), "{key} leaked in health");
+    }
+
+    let home = client
+        .get(format!("{base}/"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    for needle in [
+        "Database",
+        "Peers",
+        "Node version",
+        "0.18.9.9-release",
+        "Restricted + unrestricted RPC",
+        "Unrestricted RPC",
+        "Synchronized",
+    ] {
+        assert!(!home.contains(needle), "{needle} leaked on home page");
+    }
+    assert!(home.contains("Total txs"));
+
+    let docs = client
+        .get(format!("{base}/api"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(!docs.contains("Deployment"));
+    assert!(!docs.contains("restricted RPC"));
+    assert!(!docs.contains("unrestricted RPC"));
+    assert!(!docs.contains("cache counters"));
+
+    let altblocks = client
+        .get(format!("{base}/altblocks"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(altblocks.status(), 404);
+}
+
+#[tokio::test]
+async fn hide_mempool_times_removes_timestamps_oldest_and_time_sorting() {
+    let daemon = serve(
+        Router::new()
+            .route(
+                "/get_transaction_pool_stats",
+                post(|| async {
+                    Json(json!({"status":"OK","pool_stats":{
+                        "txs_total":1,"oldest":1700000000,
+                        "bytes_total":123,"fee_total":456
+                    }}))
+                }),
+            )
+            .route(
+                "/get_transaction_pool_hashes",
+                post(|| async {
+                    let hash = "a".repeat(64);
+                    Json(json!({"status":"OK","tx_hashes":[hash]}))
+                }),
+            )
+            .route(
+                "/get_transactions",
+                post(|Json(body): Json<Value>| async move {
+                    let hash = body["txs_hashes"][0].clone();
+                    Json(json!({"status":"OK","txs":[{
+                        "tx_hash":hash,"in_pool":true,
+                        "received_timestamp":1700000000,
+                        "pruned_as_hex":include_str!("../tests/fixtures/pruned.hex").trim()
+                    }]}))
+                }),
+            ),
+    )
+    .await;
+    let mut cfg = test_config(daemon, false);
+    cfg.hide_mempool_times = true;
+    let app = AppState::new(cfg).unwrap();
+    let view = chain::mempool_view(&app, "time", "desc", "").await.unwrap();
+    assert_eq!(view.sort, "fee_rate");
+    assert_eq!(view.stats.oldest, 0);
+    assert!(!view.received_time_available);
+    assert_eq!(view.txs.len(), 1);
+    assert!(view.txs[0].received_timestamp.is_none());
+    assert!(view.txs[0].age_seconds.is_none());
+    assert!(view.txs[0].age_display.is_none());
+
+    let base = serve(build_router(app)).await;
+    let client = rpc::http_client_builder().build().unwrap();
+    let mempool = client
+        .get(format!("{base}/api/v1/mempool?sort=fee_rate"))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(mempool["received_time_available"], false);
+    assert!(mempool["stats"].get("oldest").is_none());
+    let tx = &mempool["txs"][0];
+    for key in ["received_timestamp", "age_seconds", "age_display"] {
+        assert!(tx.get(key).is_none(), "{key} leaked in mempool API");
+    }
+
+    let rejected = client
+        .get(format!("{base}/api/v1/mempool?sort=time"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rejected.status(), 400);
+    assert_eq!(
+        rejected.json::<Value>().await.unwrap()["error"]["code"],
+        "bad_request"
+    );
+
+    let html = client
+        .get(format!("{base}/mempool"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(!html.contains("sort=time"));
+    assert!(!html.contains("Seen"));
 }

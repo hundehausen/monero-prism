@@ -78,7 +78,13 @@ pub async fn network_view(state: &AppState) -> Result<NetworkView, RpcError> {
     let last = last_res?;
     let fee = fee_res.ok();
     let pool = pool_res.ok();
-    let extra = state.rpc.get_info_extra().await;
+    let public_mode = state.cfg.public_mode;
+    let hide_mempool_times = state.cfg.hide_mempool_times;
+    let extra = if public_mode {
+        None
+    } else {
+        state.rpc.get_info_extra().await
+    };
     let rich: &GetInfo = extra.as_deref().unwrap_or(&info);
     let now = now_unix();
     let target = if info.target > 0 { info.target } else { 120 };
@@ -112,8 +118,14 @@ pub async fn network_view(state: &AppState) -> Result<NetworkView, RpcError> {
             Some(p.bytes_total),
             Some(p.fee_total.to_string()),
             Some(format_xmr(p.fee_total as u128)),
-            if p.oldest > 0 { Some(p.oldest) } else { None },
-            if p.oldest > 0 {
+            if hide_mempool_times {
+                None
+            } else if p.oldest > 0 {
+                Some(p.oldest)
+            } else {
+                None
+            },
+            if !hide_mempool_times && p.oldest > 0 {
                 Some(format_age(p.oldest, now))
             } else {
                 None
@@ -122,13 +134,49 @@ pub async fn network_view(state: &AppState) -> Result<NetworkView, RpcError> {
         None => (info.tx_pool_size, None, None, None, None, None),
     };
 
-    let incoming = rich.incoming_connections_count;
-    let outgoing = rich.outgoing_connections_count;
-    let peer_count = incoming.saturating_add(outgoing);
-    let node_version = if rich.version.trim().is_empty() {
-        None
+    let synchronized = info.synchronized && !info.busy_syncing;
+    let service_degraded = info.offline || !synchronized;
+    let (
+        database_size,
+        database_size_display,
+        synchronized,
+        busy_syncing,
+        offline,
+        restricted,
+        unrestricted_available,
+        incoming_connections,
+        outgoing_connections,
+        peer_count,
+        node_version,
+    ) = if public_mode {
+        (
+            None, None, None, None, None, None, None, None, None, None, None,
+        )
     } else {
-        Some(rich.version.trim().to_string())
+        let incoming = rich.incoming_connections_count;
+        let outgoing = rich.outgoing_connections_count;
+        let node_version = if rich.version.trim().is_empty() {
+            None
+        } else {
+            Some(rich.version.trim().to_string())
+        };
+        (
+            Some(rich.database_size),
+            Some(if rich.database_size > 0 {
+                format_bytes(rich.database_size)
+            } else {
+                "—".into()
+            }),
+            Some(synchronized),
+            Some(info.busy_syncing),
+            Some(info.offline),
+            Some(info.restricted),
+            Some(extra.is_some()),
+            Some(incoming),
+            Some(outgoing),
+            Some(incoming.saturating_add(outgoing)),
+            node_version,
+        )
     };
 
     Ok(NetworkView {
@@ -147,19 +195,15 @@ pub async fn network_view(state: &AppState) -> Result<NetworkView, RpcError> {
         block_weight: last.block_weight,
         target_block_time: target,
         tx_count: info.tx_count,
-        database_size: rich.database_size,
-        database_size_display: if rich.database_size > 0 {
-            format_bytes(rich.database_size)
-        } else {
-            "—".into()
-        },
-        synchronized: info.synchronized && !info.busy_syncing,
-        busy_syncing: info.busy_syncing,
-        offline: info.offline,
-        restricted: info.restricted,
-        unrestricted_available: extra.is_some(),
-        incoming_connections: incoming,
-        outgoing_connections: outgoing,
+        database_size,
+        database_size_display,
+        synchronized,
+        busy_syncing,
+        offline,
+        restricted,
+        unrestricted_available,
+        incoming_connections,
+        outgoing_connections,
         peer_count,
         node_version,
         mempool_txs: mp_txs,
@@ -171,6 +215,8 @@ pub async fn network_view(state: &AppState) -> Result<NetworkView, RpcError> {
         fee_base_per_byte: fee_base_str,
         fee_base_xmr_per_kb: fee_base_xmr,
         fee_tiers,
+        public_mode,
+        service_degraded,
     })
 }
 
@@ -432,6 +478,7 @@ pub async fn mempool_base(state: &AppState, filter: &str) -> Result<Arc<MempoolB
         .err()
         .map(|e| format!("Could not load mempool hashes: {}", map_rpc_message(e)));
     let hashes = hashes_res.unwrap_or_default();
+    let hide_mempool_times = state.cfg.hide_mempool_times;
     let total_hashes = hashes.len();
     let mut matches = hashes.iter().filter(|h| h.starts_with(filter));
     let selected: Vec<String> = matches.by_ref().take(MAX_MEMPOOL_TXS).cloned().collect();
@@ -472,7 +519,11 @@ pub async fn mempool_base(state: &AppState, filter: &str) -> Result<Arc<MempoolB
                 let size = size.max(1);
                 let fee_per_byte = fee as f64 / size as f64;
                 let fee_per_kb_xmr = format_xmr((fee as u128 * 1000) / size as u128);
-                let received_timestamp = rpc_tx.received_timestamp;
+                let received_timestamp = if hide_mempool_times {
+                    None
+                } else {
+                    rpc_tx.received_timestamp
+                };
                 if received_timestamp.is_some() {
                     received_time_available = true;
                 }
@@ -510,10 +561,14 @@ pub async fn mempool_base(state: &AppState, filter: &str) -> Result<Arc<MempoolB
             "The mempool changed or some transactions were unavailable. Refresh to retry.".into(),
         );
     }
+    let mut stats_out = (*stats).clone();
+    if hide_mempool_times {
+        stats_out.oldest = 0;
+    }
     let base = Arc::new(MempoolBase {
         matched_hashes,
         fetched_txs,
-        stats: (*stats).clone(),
+        stats: stats_out,
         total_hashes,
         truncated,
         txs,
@@ -541,7 +596,8 @@ pub async fn mempool_view(
     let filter_norm = filter.trim().to_ascii_lowercase();
     let base = mempool_base(state, &filter_norm).await?;
     let sort_norm = match sort {
-        "fee" | "fee_rate" | "size" | "time" => sort,
+        "time" if !state.cfg.hide_mempool_times => "time",
+        "fee" | "fee_rate" | "size" => sort,
         _ => "fee_rate",
     };
     let order_norm = match order {
@@ -591,6 +647,14 @@ pub async fn mempool_view(
 }
 
 pub async fn altblocks_view(state: &AppState) -> AltblocksView {
+    if state.cfg.public_mode {
+        return AltblocksView {
+            available: false,
+            reason: Some("Alt block data is not available on this instance.".into()),
+            blocks: vec![],
+            total: 0,
+        };
+    }
     if !state.rpc.extra_configured() {
         return AltblocksView {
             available: false,

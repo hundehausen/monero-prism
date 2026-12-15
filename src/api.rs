@@ -314,6 +314,12 @@ pub async fn mempool(
     let sort = q.get("sort").map(|s| s.as_str()).unwrap_or("fee_rate");
     let order = q.get("order").map(|s| s.as_str()).unwrap_or("desc");
     let filter = q.get("q").map(|s| s.as_str()).unwrap_or("");
+    let hide_times = state.cfg.hide_mempool_times;
+    if hide_times && sort == "time" {
+        return Err(ApiError::bad(
+            "time sorting is unavailable on this instance",
+        ));
+    }
     if !matches!(sort, "fee_rate" | "fee" | "size" | "time")
         || !matches!(order, "asc" | "desc")
         || filter.len() > 64
@@ -326,9 +332,26 @@ pub async fn mempool(
     let view = chain::mempool_view(&state, sort, order, filter)
         .await
         .map_err(|e| ApiError::from_rpc(&e))?;
-    let txs: Vec<_> = view.txs.into_iter().take(limit).collect();
+    let txs: Vec<Value> = view
+        .txs
+        .into_iter()
+        .take(limit)
+        .map(|tx| {
+            let mut value = serde_json::to_value(tx).unwrap_or_else(|_| json!({}));
+            if hide_times && let Some(object) = value.as_object_mut() {
+                object.remove("received_timestamp");
+                object.remove("age_seconds");
+                object.remove("age_display");
+            }
+            value
+        })
+        .collect();
+    let mut stats = serde_json::to_value(&view.stats).unwrap_or_else(|_| json!({}));
+    if hide_times && let Some(object) = stats.as_object_mut() {
+        object.remove("oldest");
+    }
     Ok(json_ok(json!({
-        "stats": view.stats,
+        "stats": stats,
         "total_hashes": view.total_hashes,
         "matched_hashes": view.matched_hashes,
         "fetched_txs": view.fetched_txs,
@@ -427,6 +450,20 @@ pub async fn health(State(state): State<AppState>) -> ApiResult {
         }
         None => (false, None, None, None, None),
     };
+    if state.cfg.public_mode {
+        let mut response = json_ok(json!({
+            "status": if daemon_ok { "ok" } else { "unavailable" },
+            "version": VERSION,
+            "daemon_ok": daemon_ok,
+            "network": network,
+            "height": height,
+            "hashrate": network_difficulty,
+        }));
+        if !daemon_ok {
+            *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+        }
+        return Ok(response);
+    }
     let extra = restricted == Some(false) || (daemon_ok && state.rpc.probe_extra().await);
     let mut response = json_ok(json!({
         "status": if daemon_ok { "ok" } else { "unavailable" },

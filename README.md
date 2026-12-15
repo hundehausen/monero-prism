@@ -161,11 +161,23 @@ RPC traffic, so use HTTPS on untrusted networks.
 | `MONERO_PRISM_BIND` | `127.0.0.1:8082` | Listen address (`ip:port`). Docker image overrides to `0.0.0.0:8082`. |
 | `MONERO_PRISM_CACHE_MIB` | `128` | Bounded in-memory cache budget in MiB. |
 | `MONERO_PRISM_DISABLE_TOOLS` | `false` | Set to `1`/`true` to disable all verification tool pages and routes. |
+| `MONERO_PRISM_PUBLIC_MODE` | `false` | Set to `1`/`true` for public deployments: hide local node and deployment metadata, remove alt blocks, trim `/health`, and hide mempool receive times. |
+| `MONERO_PRISM_HIDE_MEMPOOL_TIMES` | `false` | Set to `1`/`true` to hide per-transaction receive timestamps/ages, the pool oldest timestamp, and time sorting. Implied by public mode. |
 | `MONERO_PRISM_MAX_CONCURRENCY` | `64` | Maximum in-flight HTTP requests handled at once. |
 | `MONERO_PRISM_MAX_RPC_INFLIGHT` | `8` | Maximum concurrent RPC calls to monerod. Lower this for remote/public nodes with strict connection caps. |
 | `MONERO_PRISM_RPC_TIMEOUT_SECS` | `20` | Per-RPC-call timeout. |
 | `MONERO_PRISM_REQUEST_TIMEOUT_SECS` | `25` | Per-inbound-request deadline. |
 | `MONERO_PRISM_MAX_BODY_KIB` | `16` | Request body cap for ordinary routes. Raw tx inspection has its own 2 MiB cap. |
+
+For an internet-facing deployment, set `MONERO_PRISM_PUBLIC_MODE=1` and, unless
+you deliberately offer server-side key tools, `MONERO_PRISM_DISABLE_TOOLS=1`.
+Public mode omits the daemon version, peer/connection counts, database size, RPC
+mode and sync/offline detail from pages and JSON, removes the alt-block route,
+trims `/health` to readiness and network status, and hides mempool receive
+times. Set
+`MONERO_PRISM_HIDE_MEMPOOL_TIMES=1` separately if you want to hide mempool
+timing on a non-public instance. Prism's own explorer version remains available
+through `/api/v1/version`.
 
 URLs without a scheme are treated as `http://...`. HTTPS remote nodes are
 verified against compiled-in Mozilla roots (`webpki-roots`).
@@ -197,7 +209,8 @@ on the explorer server. Consequently:
   and form parser buffers, temporary copies and library internals may remain
   in memory.
 - `MONERO_PRISM_DISABLE_TOOLS=1` removes the tools entirely (nav link and
-  routes).
+  routes). Combine it with `MONERO_PRISM_PUBLIC_MODE=1` on public instances
+  unless you deliberately want to accept users' keys.
 - Only a private view key or a transaction private key is ever requested.
   Never enter a seed, mnemonic, or private spend key.
 
@@ -222,7 +235,8 @@ Base path `/api/v1`, plain JSON, conventional status codes, errors shaped as
 `{"error":{"code":"...","message":"..."}}`. Docs and live deployment state are
 rendered at `/api`.
 
-- `GET /api/v1/networkinfo` (unavailable fee and pool statistics are `null`)
+- `GET /api/v1/networkinfo` (unavailable fee and pool statistics are `null`;
+  local-node fields are omitted in public mode)
 - `GET /api/v1/feeestimate`
 - `GET /api/v1/blocks?page=&limit=` (limit ≤ 50)
 - `GET /api/v1/blocks/{start}/{end}` (≤ 100 blocks)
@@ -238,10 +252,13 @@ rendered at `/api`.
   applies to the whole hash list. Sorting covers the first 250 matching
   hashes. `matched_hashes`, `fetched_txs` and `returned_txs` count matches,
   fetched transaction records and pending results after the limit, respectively.
-  Missing receive times are `null`. Check `warning` for incomplete results.
+  Missing receive times are `null`. With `MONERO_PRISM_HIDE_MEMPOOL_TIMES=1` (or
+  public mode), receive-time fields and the pool `oldest` field are omitted and
+  `sort=time` returns `400`. Check `warning` for incomplete results.
 - `GET /api/v1/search/{query}`
 - `GET /api/v1/version`
-- `GET /health` (503 if the primary daemon is unavailable)
+- `GET /health` (503 if the primary daemon is unavailable; public mode returns
+  only readiness and network status)
 - `GET /live` (process liveness, independent of RPC)
 
 Amounts use integer strings in Piconero and decimal strings in XMR.

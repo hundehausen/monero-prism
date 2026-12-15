@@ -139,7 +139,7 @@ fn build_router(state: AppState) -> Router {
             .route("/tools/prove-payment", post(handlers::post_prove_payment))
     };
 
-    Router::new()
+    let mut app = Router::new()
         .route("/", get(handlers::page_home))
         .route("/page/{page}", get(handlers::page_home_number))
         .route("/block/{id}", get(handlers::page_block))
@@ -148,7 +148,6 @@ fn build_router(state: AppState) -> Router {
         .route("/tx/{hash}/raw", get(handlers::page_tx_raw))
         .route("/mempool", get(handlers::page_mempool))
         .route("/charts", get(handlers::page_charts))
-        .route("/altblocks", get(handlers::page_altblocks))
         .route("/search", get(handlers::page_search))
         .merge(tools)
         .route("/api", get(handlers::page_api_docs))
@@ -167,8 +166,11 @@ fn build_router(state: AppState) -> Router {
         .route("/health", get(api::health))
         .route("/live", get(|| async { StatusCode::OK }))
         .route("/static/style.css", get(handlers::style_css))
-        .route("/assets/icon.svg", get(handlers::icon_svg))
-        .fallback(handlers::not_found)
+        .route("/assets/icon.svg", get(handlers::icon_svg));
+    if !state.cfg.public_mode {
+        app = app.route("/altblocks", get(handlers::page_altblocks));
+    }
+    app.fallback(handlers::not_found)
         .layer(DefaultBodyLimit::max(state.cfg.max_body_bytes))
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state)
@@ -296,6 +298,12 @@ async fn run_server() -> Result<(), String> {
     }
     if cfg.disable_tools {
         println!("monero-prism · verification tools disabled");
+    }
+    if cfg.public_mode {
+        println!("monero-prism · public mode enabled");
+    }
+    if cfg.hide_mempool_times {
+        println!("monero-prism · mempool receive times hidden");
     }
     println!(
         "monero-prism · cache budget {} MiB",

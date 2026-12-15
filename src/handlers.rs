@@ -35,7 +35,11 @@ fn rpc_error_page(state: &AppState, e: &RpcError) -> design::HtmlPage {
         RpcError::Unsupported => design::error_page(
             StatusCode::SERVICE_UNAVAILABLE,
             "Not available on this daemon",
-            "This page needs an RPC method that the connected daemon does not expose. If this node only exposes restricted RPC, configure MONEROD_UNRESTRICTED_URL to enable it.",
+            if state.cfg.public_mode {
+                "This feature is not available on this instance."
+            } else {
+                "This page needs an RPC method that the connected daemon does not expose. If this node only exposes restricted RPC, configure MONEROD_UNRESTRICTED_URL to enable it."
+            },
             None,
             tools,
         ),
@@ -70,12 +74,20 @@ fn bad_page(state: &AppState, title: &str, message: &str) -> design::HtmlPage {
 }
 
 async fn node(state: &AppState, info: &crate::rpc::GetInfo) -> design::Node {
+    let synced = info.synchronized && !info.busy_syncing;
+    let public_mode = state.cfg.public_mode;
     design::Node {
         name: chain::network_name(info),
         restricted: info.restricted,
-        extra: state.rpc.probe_extra().await,
+        extra: if public_mode {
+            false
+        } else {
+            state.rpc.probe_extra().await
+        },
         offline: info.offline,
-        synced: info.synchronized && !info.busy_syncing,
+        synced,
+        public_mode,
+        degraded: info.offline || !synced,
     }
 }
 
@@ -370,6 +382,9 @@ pub async fn page_mempool(
 }
 
 pub async fn page_altblocks(State(state): State<AppState>) -> Response {
+    if state.cfg.public_mode {
+        return not_found(State(state)).await.into_response();
+    }
     let network = current_node(&state).await;
     let view = chain::altblocks_view(&state).await;
     design::altblocks_page(&view, network, !state.cfg.disable_tools).into_response()
@@ -418,7 +433,13 @@ pub async fn page_tools(
 }
 
 pub async fn page_api_docs(State(state): State<AppState>) -> Response {
-    design::api_docs_page(current_node(&state).await, !state.cfg.disable_tools).into_response()
+    design::api_docs_page(
+        current_node(&state).await,
+        !state.cfg.disable_tools,
+        state.cfg.public_mode,
+        state.cfg.hide_mempool_times,
+    )
+    .into_response()
 }
 
 pub async fn not_found(State(state): State<AppState>) -> design::HtmlPage {
