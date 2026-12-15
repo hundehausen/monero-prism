@@ -369,10 +369,10 @@ fn digest_header(
 pub(crate) fn http_client_builder() -> reqwest::ClientBuilder {
     // The scratch image has no system certificate store.
     let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let provider = rustls::crypto::ring::default_provider();
     let tls = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()
-        .expect("AWS-LC supports the default TLS versions")
+        .expect("the TLS provider supports the default TLS versions")
         .with_root_certificates(roots)
         .with_no_client_auth();
     reqwest::Client::builder().tls_backend_preconfigured(tls)
