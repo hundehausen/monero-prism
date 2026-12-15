@@ -12,6 +12,8 @@ nothing on disk.
 Built for self-hosters and Monero Suite deployments that want a hardened
 explorer which is also safe to expose publicly or as a Tor onion service.
 
+![monero-prism dashboard showing Monero mainnet statistics, recent blocks, and pending transactions](assets/dashboard.png)
+
 [Run the published Docker image](#docker) on `linux/amd64` or `linux/arm64`:
 
 ```bash
