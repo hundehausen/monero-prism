@@ -75,6 +75,7 @@ jobs:
           VERSION: ${{ needs.release.outputs.version }}
         run: |
           docker buildx build --platform "linux/$ARCH" \
+            --provenance=true --sbom=true \
             --output "type=image,name=$REPOSITORY,push-by-digest=true,name-canonical=true,push=true" \
             --metadata-file "$RUNNER_TEMP/metadata.json" \
             --label "org.opencontainers.image.title=monero-prism" \
@@ -92,6 +93,7 @@ jobs:
     needs: [release, build]
     runs-on: ubuntu-latest
     permissions:
+      id-token: write
       packages: write
     env:
       IMAGE: ${{ needs.release.outputs.repository }}:${{ needs.release.outputs.tag }}
@@ -120,6 +122,21 @@ jobs:
               .["org.opencontainers.image.revision"] == env.GITHUB_SHA and
               .["org.opencontainers.image.source"] == (env.GITHUB_SERVER_URL + "/" + env.GITHUB_REPOSITORY)
             )'
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign and verify published image digest
+        env:
+          REPOSITORY: ${{ needs.release.outputs.repository }}
+          CERTIFICATE_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/publish-image.yml@${{ github.ref }}
+        run: |
+          digest=$(docker buildx imagetools inspect "$IMAGE" --format '{{.Manifest.Digest}}')
+          cosign sign --yes "$REPOSITORY@$digest"
+          cosign verify \
+            --certificate-identity "$CERTIFICATE_IDENTITY" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "$REPOSITORY@$digest"
 
       - name: Promote stable image to latest and verify the manifest
         run: |
