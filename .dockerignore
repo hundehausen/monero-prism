@@ -5,3 +5,7 @@ target
 *.log
 Dockerfile
 .dockerignore
+tests
+LICENSE
+.gitignore
+assets/dashboard.png

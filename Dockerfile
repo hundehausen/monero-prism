@@ -9,7 +9,7 @@ WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY static ./static
-COPY assets ./assets
+COPY assets/icon.svg ./assets/icon.svg
 
 RUN cargo build --release --locked --bin monero-prism
 
