@@ -115,7 +115,7 @@ pub async fn icon_svg() -> Response {
     )
 }
 
-async fn home_impl(state: AppState, page: u64) -> Response {
+async fn home_impl(state: AppState, page: u64, live: bool) -> Response {
     let (net_res, blocks_res, hashes) = tokio::join!(
         chain::network_view(&state),
         chain::blocks_page(&state, page),
@@ -143,21 +143,23 @@ async fn home_impl(state: AppState, page: u64) -> Response {
         &net,
         &blocks,
         hashes.as_deref().map(Vec::as_slice).unwrap_or_default(),
-        page,
-        prev_page,
-        next_page,
+        (page, prev_page, next_page),
+        live,
         !state.cfg.disable_tools,
     )
     .into_response()
 }
 
-pub async fn page_home(State(state): State<AppState>) -> Response {
-    home_impl(state, 0).await
+pub async fn page_home(
+    State(state): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    home_impl(state, 0, q.get("live").is_some_and(|v| v == "1")).await
 }
 
 pub async fn page_home_number(State(state): State<AppState>, Path(page): Path<String>) -> Response {
     match page.parse::<u64>() {
-        Ok(p) if p < 10_000_000 => home_impl(state, p).await,
+        Ok(p) if p < 10_000_000 => home_impl(state, p, false).await,
         _ => bad_page(&state, "Invalid page", "Page must be a positive integer.").into_response(),
     }
 }
@@ -306,7 +308,13 @@ pub async fn page_mempool(
     let filter = q.get("q").map(|s| s.as_str()).unwrap_or("");
     let network = current_node(&state).await;
     match chain::mempool_view(&state, sort, order, filter).await {
-        Ok(view) => design::mempool_page(&view, network, !state.cfg.disable_tools).into_response(),
+        Ok(view) => design::mempool_page(
+            &view,
+            network,
+            !state.cfg.disable_tools,
+            q.get("live").is_some_and(|v| v == "1"),
+        )
+        .into_response(),
         Err(e) => rpc_error_page(&state, &e).into_response(),
     }
 }

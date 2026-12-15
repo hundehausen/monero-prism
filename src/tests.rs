@@ -203,6 +203,37 @@ async fn cold_info_requests_share_one_call_and_optional_failures_are_nullable() 
 }
 
 #[tokio::test]
+async fn dashboard_monitoring_uses_header_intervals_and_is_opt_in() {
+    let daemon = serve(Router::new().route(
+        "/json_rpc",
+        post(|Json(body): Json<Value>| async move {
+            Json(match body["method"].as_str().unwrap() {
+                "get_info" => json!({"result":{"status":"OK","height":2}}),
+                "get_last_block_header" => {
+                    json!({"result":{"status":"OK","block_header":{"height":1}}})
+                }
+                "get_block_headers_range" => json!({"result":{"status":"OK","headers":[
+                    {"height":0,"timestamp":100,"num_txes":2,"block_size":100},
+                    {"height":1,"timestamp":221,"num_txes":5,"block_size":400}
+                ]}}),
+                _ => json!({"error":{"code":-5,"message":"unavailable"}}),
+            })
+        }),
+    ))
+    .await;
+    let base = serve(build_router(state(daemon, false))).await;
+    let client = rpc::http_client_builder().build().unwrap();
+    let page = client.get(&base).send().await.unwrap();
+    assert!(!page.headers().contains_key("refresh"));
+    let page = client.get(format!("{base}/?live=1")).send().await.unwrap();
+    assert_eq!(page.headers()["refresh"], "30");
+    let html = page.text().await.unwrap();
+    for value in ["121 s", "3.5", "250 B"] {
+        assert!(html.contains(&format!("<dd>{value}</dd>")));
+    }
+}
+
+#[tokio::test]
 async fn mempool_filters_all_hashes_before_loading_and_excludes_mined_transactions() {
     let daemon = serve(Router::new()
         .route("/get_transaction_pool_stats",post(|| async {Json(json!({"status":"OK","pool_stats":{"txs_total":252}}))}))
@@ -230,6 +261,19 @@ async fn mempool_filters_all_hashes_before_loading_and_excludes_mined_transactio
     assert_eq!(view.fetched_txs, 2);
     assert!(!view.truncated && !view.received_time_available);
     assert!(view.txs[0].age_seconds.is_none() && view.warning.is_some());
+    let base = serve(build_router(app)).await;
+    let page = rpc::http_client_builder()
+        .build()
+        .unwrap()
+        .get(format!("{base}/mempool?live=1&q=a&sort=time&order=desc"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.headers()["refresh"], "10");
+    let html = page.text().await.unwrap();
+    assert!(html.contains("sort=time&amp;order=desc&amp;q=a\""));
+    assert!(html.contains("sort=fee&amp;order=desc&amp;q=a&amp;live=1"));
+    assert!(html.contains(&format!("<option value=\"{}\"", "a".repeat(64))));
 }
 
 #[test]
@@ -384,7 +428,7 @@ async fn missing_hash_list_is_not_an_empty_pool() {
     assert_eq!(view.stats.txs_total, 4);
     assert!(view.warning.is_some());
     assert!(
-        !design::mempool_page(&view, None, false)
+        !design::mempool_page(&view, None, false, false)
             .body
             .contains("The mempool is empty.")
     );

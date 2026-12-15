@@ -23,13 +23,18 @@ docker pull ghcr.io/hundehausen/monero-prism:latest
 ## What it does
 
 - **Blocks** — dashboard with network stats, latest blocks, paging, block detail
-  with transaction summaries, raw block hex.
+  with transaction summaries, raw block hex. Expand Network averages for block
+  time, transactions per block and block size over the latest 25 blocks.
 - **Transactions** — inputs with key images and resolved ring members (global
   index, block height, age in blocks, txid, public key, unlock status), outputs
   with view tags, fee, version, RingCT type, extra field and payment IDs, raw
   transaction hex.
 - **Mempool** — fee, size, fee rate, ring size, in/out counts, receive age;
-  sortable and filterable by hash prefix using plain links and forms.
+  sortable and filterable by hash prefix using plain links and forms. Browsers
+  can suggest visible transaction hashes as you type. Submit to filter the full pool.
+- **Auto-refresh** — opt in with `/?live=1` (30 seconds) or `/mempool?live=1`
+  (10 seconds). The browser reloads the page, preserving submitted filters and
+  sorting. Select Pause to stop reloads while editing a search.
 - **Alt blocks** — shown when an unrestricted RPC endpoint is configured.
 - **Search** — block height, block hash or transaction hash.
 - **Verification tools** (HTML only, POST-only):

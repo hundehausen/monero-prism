@@ -9,21 +9,24 @@ pub struct HtmlPage {
     pub status: StatusCode,
     pub body: String,
     pub cache: &'static str,
+    refresh_seconds: Option<u16>,
 }
 
 impl HtmlPage {
     pub fn ok(markup: Html) -> HtmlPage {
-        HtmlPage {
-            status: StatusCode::OK,
-            body: markup.into_string(),
-            cache: "no-store",
-        }
+        Self::status(StatusCode::OK, markup)
+    }
+
+    fn with_refresh(mut self, seconds: Option<u16>) -> Self {
+        self.refresh_seconds = seconds;
+        self
     }
     pub fn status(status: StatusCode, markup: Html) -> HtmlPage {
         HtmlPage {
             status,
             body: markup.into_string(),
             cache: "no-store",
+            refresh_seconds: None,
         }
     }
 }
@@ -38,6 +41,10 @@ impl IntoResponse for HtmlPage {
             .into_response();
         if let Ok(v) = HeaderValue::from_str(self.cache) {
             resp.headers_mut().insert(header::CACHE_CONTROL, v);
+        }
+        if let Some(seconds) = self.refresh_seconds {
+            resp.headers_mut()
+                .insert("refresh", HeaderValue::from(seconds));
         }
         resp
     }
@@ -90,7 +97,7 @@ fn layout(
                 meta name="description" content="A minimal, zero-JavaScript, privacy-first Monero block explorer.";
                 title { (title) " · monero-prism" }
                 link rel="icon" href="/assets/icon.svg" type="image/svg+xml";
-                link rel="stylesheet" href="/static/style.css?v=2";
+                link rel="stylesheet" href="/static/style.css?v=3";
             }
             body {
                 a class="skip" href="#main" { "Skip to content" }
@@ -249,15 +256,59 @@ fn blocks_table(blocks: &[HeaderView]) -> Html {
     }
 }
 
+fn refresh_controls(interval: Option<u16>, toggle_url: &str) -> Html {
+    html! {
+        div class="refresh" {
+            span { "Updated " (crate::format::format_utc(crate::format::now_unix())) }
+            a class="btn btn-ghost" href="" { "↻ Refresh" }
+            @if !toggle_url.is_empty() {
+                a class="btn btn-ghost" href=(toggle_url) {
+                    @if let Some(seconds) = interval {
+                        "Pause (" (seconds) "s)"
+                    } @else {
+                        "Auto-refresh"
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn block_averages(blocks: &[HeaderView], live: bool) -> Html {
+    let (Some(newest), Some(oldest)) = (blocks.first(), blocks.last()) else {
+        return html! {};
+    };
+    let count = blocks.len() as u128;
+    let txs: u128 = blocks.iter().map(|b| u128::from(b.num_txes)).sum();
+    let bytes: u128 = blocks.iter().map(|b| u128::from(b.block_size)).sum();
+    let seconds = newest
+        .timestamp
+        .checked_sub(oldest.timestamp)
+        .and_then(|elapsed| elapsed.checked_div(newest.height.saturating_sub(oldest.height)));
+    html! {
+        details class="network-stats" open[live] {
+            summary { "Network averages · latest " (count) @if count == 1 { " block" } @else { " blocks" } }
+            dl class="kv" {
+                dt { "Block time" }
+                dd { @if let Some(s) = seconds { (s) " s" } @else { "—" } }
+                dt { "Txs per block" }
+                dd { (format!("{:.1}", txs as f64 / count as f64)) }
+                dt { "Block size" }
+                dd { (crate::format::format_bytes((bytes / count) as u64)) }
+            }
+        }
+    }
+}
+
 pub fn home_page(
     net: &NetworkView,
     blocks: &[HeaderView],
     pending: &[String],
-    page: u64,
-    prev_page: Option<u64>,
-    next_page: Option<u64>,
+    (page, prev_page, next_page): (u64, Option<u64>, Option<u64>),
+    live: bool,
     tools_enabled: bool,
 ) -> HtmlPage {
+    let interval = live.then_some(30);
     let prev_href = if page == 0 {
         None
     } else {
@@ -279,10 +330,7 @@ pub fn home_page(
             @if net.synchronized && !net.offline {
                 span class="sync" { "Synchronized" }
             }
-            div class="refresh" {
-                "Updated " (crate::format::format_utc(crate::format::now_unix()))
-                a class="btn btn-ghost" href="" { "↻ Refresh" }
-            }
+            (refresh_controls(interval, if page != 0 { "" } else if live { "/" } else { "/?live=1" }))
         }
         div class="stat-grid" {
             a href=(format!("/block/{}",net.height)) {
@@ -358,6 +406,7 @@ pub fn home_page(
                         dt { "Total txs" }
                         dd { (commas(net.tx_count as u128)) }
                     }
+                    @if page == 0 { (block_averages(blocks, live)) }
                 }))
 
                 @if !net.fee_tiers.is_empty() {
@@ -385,6 +434,7 @@ pub fn home_page(
         tools_enabled,
         content,
     ))
+    .with_refresh(interval)
 }
 
 fn commas_str(decimal: &str) -> String {
@@ -826,7 +876,23 @@ pub fn tx_page(tx: &TxDetail, network: Option<Node>, tools_enabled: bool) -> Htm
     ))
 }
 
-pub fn mempool_page(mp: &MempoolView, network: Option<Node>, tools_enabled: bool) -> HtmlPage {
+pub fn mempool_page(
+    mp: &MempoolView,
+    network: Option<Node>,
+    tools_enabled: bool,
+    live: bool,
+) -> HtmlPage {
+    let interval = live.then_some(10);
+    let pool_url = |sort: &str, order: &str, auto: bool| {
+        let mut href = format!("/mempool?sort={sort}&order={order}");
+        if !mp.filter.is_empty() {
+            href.push_str(&format!("&q={}", crate::format::percent_encode(&mp.filter)));
+        }
+        if auto {
+            href.push_str("&live=1");
+        }
+        href
+    };
     let sort_link = |col: &str, label: &str| -> Html {
         let active = mp.sort == col;
         let next_order = if active && mp.order == "desc" {
@@ -839,10 +905,7 @@ pub fn mempool_page(mp: &MempoolView, network: Option<Node>, tools_enabled: bool
         } else {
             " ↕"
         };
-        let mut href = format!("/mempool?sort={col}&order={next_order}");
-        if !mp.filter.is_empty() {
-            href.push_str(&format!("&q={}", crate::format::percent_encode(&mp.filter)));
-        }
+        let href = pool_url(col, next_order, live);
         html! {
             a class=(if active { "sort-active" } else { "" }) href=(href) { (label) (arrow) }
         }
@@ -854,10 +917,7 @@ pub fn mempool_page(mp: &MempoolView, network: Option<Node>, tools_enabled: bool
                 p class="eyebrow" { "Unconfirmed transactions" }
                 h1 { "Mempool" }
             }
-            div class="refresh" {
-                "Updated " (crate::format::format_utc(crate::format::now_unix()))
-                a class="btn btn-ghost" href="" { "↻ Refresh" }
-            }
+            (refresh_controls(interval, &pool_url(&mp.sort, &mp.order, !live)))
         }
         div class="stat-grid" {
             (stat("Transactions", &mp.stats.txs_total.to_string(), Some(&format!("showing {} · {} hashes in pool", mp.txs.len(), mp.total_hashes))))
@@ -877,7 +937,11 @@ pub fn mempool_page(mp: &MempoolView, network: Option<Node>, tools_enabled: bool
                 form class="inline-filter" method="get" action="/mempool" {
                     input type="hidden" name="sort" value=(mp.sort);
                     input type="hidden" name="order" value=(mp.order);
-                    input type="search" name="q" value=(mp.filter) placeholder="Filter by hash prefix" aria-label="Filter mempool by transaction hash prefix" autocomplete="off" spellcheck="false";
+                    @if live { input type="hidden" name="live" value="1"; }
+                    input type="search" name="q" list="pool-hashes" value=(mp.filter) placeholder="Filter by hash prefix" aria-label="Filter mempool by transaction hash prefix" autocomplete="off" spellcheck="false";
+                    datalist id="pool-hashes" {
+                        @for tx in &mp.txs { option value=(tx.hash) {} }
+                    }
                     button type="submit" { "Filter" }
                 }
             }
@@ -931,6 +995,7 @@ pub fn mempool_page(mp: &MempoolView, network: Option<Node>, tools_enabled: bool
         tools_enabled,
         content,
     ))
+    .with_refresh(interval)
 }
 
 pub fn altblocks_page(

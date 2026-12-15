@@ -382,8 +382,16 @@ h3 {
 }
 
 .refresh {
+    flex-wrap: wrap;
     margin-left: auto;
     font-family: var(--mono);
+}
+
+.network-stats {
+    border-top: 1px solid var(--border);
+    margin-top: 1rem;
+    padding-top: 0.85rem;
+    font-size: 0.875rem;
 }
 
 .refresh a {
