@@ -234,6 +234,50 @@ async fn dashboard_monitoring_uses_header_intervals_and_is_opt_in() {
 }
 
 #[tokio::test]
+async fn charts_bound_the_rpc_range_and_render_flat_and_varying_series() {
+    let daemon = serve(Router::new().route(
+        "/json_rpc",
+        post(|Json(body): Json<Value>| async move {
+            Json(match body["method"].as_str().unwrap() {
+                "get_info" => json!({"result":{"status":"OK","height":800,"target":120}}),
+                "get_block_headers_range" => {
+                    assert_eq!(body["params"]["start_height"], 80);
+                    assert_eq!(body["params"]["end_height"], 799);
+                    let headers: Vec<_> = (80..800)
+                        .map(|height| {
+                            json!({
+                                "height":height, "num_txes":height, "difficulty":120000
+                            })
+                        })
+                        .collect();
+                    json!({"result":{"status":"OK","headers":headers}})
+                }
+                _ => json!({"error":{"code":-5,"message":"unavailable"}}),
+            })
+        }),
+    ))
+    .await;
+    let base = serve(build_router(state(daemon, false))).await;
+    let client = rpc::http_client_builder().build().unwrap();
+    let invalid = client
+        .get(format!("{base}/charts?blocks=721"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invalid.status(), 400);
+    let page = client
+        .get(format!("{base}/charts?blocks=720"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), 200);
+    let html = page.text().await.unwrap();
+    assert_eq!(html.matches("<svg ").count(), 4);
+    assert!(html.contains("1.00 kH/s") && html.contains("High 799"));
+    assert!(!html.contains("NaN") && !html.contains("<script"));
+}
+
+#[tokio::test]
 async fn mempool_filters_all_hashes_before_loading_and_excludes_mined_transactions() {
     let daemon = serve(Router::new()
         .route("/get_transaction_pool_stats",post(|| async {Json(json!({"status":"OK","pool_stats":{"txs_total":252}}))}))

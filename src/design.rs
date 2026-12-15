@@ -1,3 +1,5 @@
+pub mod charts;
+
 use crate::config::VERSION;
 use crate::format::{commas, short_hash};
 use crate::views::*;
@@ -97,7 +99,7 @@ fn layout(
                 meta name="description" content="A minimal, zero-JavaScript, privacy-first Monero block explorer.";
                 title { (title) " · monero-prism" }
                 link rel="icon" href="/assets/icon.svg" type="image/svg+xml";
-                link rel="stylesheet" href="/static/style.css?v=3";
+                link rel="stylesheet" href="/static/style.css?v=5";
             }
             body {
                 a class="skip" href="#main" { "Skip to content" }
@@ -115,6 +117,7 @@ fn layout(
                         nav class="nav" aria-label="Primary" {
                             a class=(nav_class(active == "home")) href="/" { "Blocks" }
                             a class=(nav_class(active == "mempool")) href="/mempool" { "Mempool" }
+                            a class=(nav_class(active == "charts")) href="/charts" { "Charts" }
                             @if network.as_ref().is_some_and(|n| n.extra) {
                                 a class=(nav_class(active == "altblocks")) href="/altblocks" { "Alt blocks" }
                             }
@@ -406,7 +409,10 @@ pub fn home_page(
                         dt { "Total txs" }
                         dd { (commas(net.tx_count as u128)) }
                     }
-                    @if page == 0 { (block_averages(blocks, live)) }
+                    @if page == 0 {
+                        (block_averages(blocks, live))
+                        a class="small" href="/charts" { "Network charts →" }
+                    }
                 }))
 
                 @if !net.fee_tiers.is_empty() {

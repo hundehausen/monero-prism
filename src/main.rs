@@ -147,6 +147,7 @@ fn build_router(state: AppState) -> Router {
         .route("/tx/{hash}", get(handlers::page_tx))
         .route("/tx/{hash}/raw", get(handlers::page_tx_raw))
         .route("/mempool", get(handlers::page_mempool))
+        .route("/charts", get(handlers::page_charts))
         .route("/altblocks", get(handlers::page_altblocks))
         .route("/search", get(handlers::page_search))
         .merge(tools)

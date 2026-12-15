@@ -25,6 +25,10 @@ docker pull ghcr.io/hundehausen/monero-prism:latest
 - **Blocks** — dashboard with network stats, latest blocks, paging, block detail
   with transaction summaries, raw block hex. Expand Network averages for block
   time, transactions per block and block size over the latest 25 blocks.
+- **Network charts** — `/charts` plots estimated hashrate, transaction count,
+  block size and reward over the latest 25, 100 or 720 blocks. Each chart
+  shows the median and average for the selected range. Prism renders
+  inline SVG from daemon headers on demand, with no history database.
 - **Transactions** — inputs with key images and resolved ring members (global
   index, block height, age in blocks, txid, public key, unlock status), outputs
   with view tags, fee, version, RingCT type, extra field and payment IDs, raw
@@ -89,7 +93,7 @@ degraded network/altblock pages).
 ## Docker
 
 Use `:latest` for the latest stable release from GitHub Container Registry,
-or pin `:0.1.2` as shown below. Prereleases never update `:latest`.
+or pin `:0.2.0` as shown below. Prereleases never update `:latest`.
 
 Replace the example URL with a restricted RPC endpoint reachable from the
 container. If your node uses `--rpc-login`, export `MONEROD_RPC_USER` and
@@ -103,7 +107,7 @@ docker run --rm -p 127.0.0.1:8082:8082 \
   --memory 256m --pids-limit 64 \
   -e MONEROD_RESTRICTED_URL \
   -e MONEROD_RPC_USER -e MONEROD_RPC_PASSWORD -e MONEROD_RPC_AUTH \
-  ghcr.io/hundehausen/monero-prism:0.1.2
+  ghcr.io/hundehausen/monero-prism:0.2.0
 ```
 
 Open <http://127.0.0.1:8082/>.

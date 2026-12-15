@@ -299,6 +299,56 @@ pub async fn page_tx_raw(State(state): State<AppState>, Path(hash): Path<String>
     }
 }
 
+pub async fn page_charts(
+    State(state): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> design::HtmlPage {
+    let range = match q.get("blocks") {
+        None => 100,
+        Some(value) => match value.parse::<u64>() {
+            Ok(n) if design::charts::RANGES.contains(&n) => n,
+            _ => return bad_page(&state, "Invalid range", "Choose 25, 100 or 720 blocks."),
+        },
+    };
+    let info = match state.rpc.get_info().await {
+        Ok(info) => info,
+        Err(e) => return rpc_error_page(&state, &e),
+    };
+    let start = info.height.saturating_sub(range);
+    let headers = if info.height == 0 {
+        Default::default()
+    } else {
+        match state.rpc.get_headers_range(start, info.height - 1).await {
+            Ok(headers)
+                if headers.len() as u64 == info.height - start
+                    && headers
+                        .iter()
+                        .zip(start..)
+                        .all(|(h, height)| h.height == height) =>
+            {
+                headers
+            }
+            Ok(_) => {
+                return design::error_page(
+                    StatusCode::BAD_GATEWAY,
+                    "Incomplete block history",
+                    "The node returned an incomplete or unordered block range. Try refreshing the charts.",
+                    None,
+                    !state.cfg.disable_tools,
+                );
+            }
+            Err(e) => return rpc_error_page(&state, &e),
+        }
+    };
+    design::charts::page(
+        &headers,
+        range,
+        if info.target == 0 { 120 } else { info.target },
+        node(&state, &info).await,
+        !state.cfg.disable_tools,
+    )
+}
+
 pub async fn page_mempool(
     State(state): State<AppState>,
     Query(q): Query<HashMap<String, String>>,
