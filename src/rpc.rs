@@ -369,6 +369,9 @@ fn digest_header(
 pub(crate) fn http_client_builder() -> reqwest::ClientBuilder {
     // The scratch image has no system certificate store.
     let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    // ring's provider is deprecated upstream because it lacks post-quantum key
+    // exchange, but we keep it for the much smaller binary.
+    #[allow(deprecated)]
     let provider = rustls::crypto::ring::default_provider();
     let tls = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()

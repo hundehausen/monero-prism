@@ -730,7 +730,7 @@ dependencies = [
 
 [[package]]
 name = "monero-prism"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "axum",
  "curve25519-dalek",
