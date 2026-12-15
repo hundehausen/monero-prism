@@ -6,9 +6,7 @@ on:
       - '[0-9]*.[0-9]*.[0-9]*'
       - 'v[0-9]*.[0-9]*.[0-9]*'
 
-permissions:
-  contents: read
-  packages: write
+permissions: {}
 
 jobs:
   release:
@@ -43,6 +41,9 @@ jobs:
   build:
     needs: release
     if: needs.release.outputs.version
+    permissions:
+      contents: read
+      packages: write
     strategy:
       matrix:
         include:
@@ -90,6 +91,8 @@ jobs:
   publish:
     needs: [release, build]
     runs-on: ubuntu-latest
+    permissions:
+      packages: write
     env:
       IMAGE: ${{ needs.release.outputs.repository }}:${{ needs.release.outputs.tag }}
       VERSION: ${{ needs.release.outputs.version }}
