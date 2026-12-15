@@ -16,3 +16,7 @@ updates:
       cargo:
         patterns:
           - "*"
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
