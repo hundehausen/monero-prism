@@ -108,6 +108,7 @@ pub struct RingMemberView {
     pub index: u64,
     pub height: Option<u64>,
     pub age_blocks: Option<u64>,
+    pub age_time: Option<String>,
     pub txid: Option<String>,
     pub key: Option<String>,
     pub unlocked: Option<bool>,

@@ -1,4 +1,4 @@
-use crate::format::{clean_hex, format_xmr};
+use crate::format::{clean_hex, format_duration, format_xmr};
 use crate::rpc::{OutInfo, TxRpc};
 use crate::views::{
     DecodeResult, DecodedOutput, ExtraFieldView, ProveOutput, ProveResult, RingMemberView,
@@ -22,6 +22,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 pub const MAX_INPUTS: usize = 4096;
 pub const MAX_OUTPUTS: usize = 8192;
+const TARGET_BLOCK_TIME_SECONDS: u64 = 120;
 
 #[derive(Clone)]
 pub struct ParsedTx {
@@ -310,10 +311,16 @@ pub fn build_tx_detail(
                 if let Some(map) = outs {
                     for idx in &ring_indices {
                         if let Some(info) = map.get(&(amount.0, *idx)) {
+                            let age_blocks = tip_height.checked_sub(info.height);
                             ring_members.push(RingMemberView {
                                 index: *idx,
                                 height: Some(info.height),
-                                age_blocks: tip_height.checked_sub(info.height),
+                                age_blocks,
+                                age_time: age_blocks.map(|blocks| {
+                                    format_duration(
+                                        blocks.saturating_mul(TARGET_BLOCK_TIME_SECONDS),
+                                    )
+                                }),
                                 txid: Some(info.txid.to_ascii_lowercase()),
                                 key: Some(info.key.clone()),
                                 unlocked: Some(info.unlocked),
@@ -323,6 +330,7 @@ pub fn build_tx_detail(
                                 index: *idx,
                                 height: None,
                                 age_blocks: None,
+                                age_time: None,
                                 txid: None,
                                 key: None,
                                 unlocked: None,
@@ -1310,6 +1318,11 @@ mod tests {
         let detail = build_tx_detail(&parsed(tx), None, Some(&outs), 310);
         assert_eq!(detail.fee_atomic.as_deref(), Some("20"));
         assert_eq!(detail.inputs[0].ring_members[0].height, Some(220));
+        assert_eq!(detail.inputs[0].ring_members[0].age_blocks, Some(90));
+        assert_eq!(
+            detail.inputs[0].ring_members[0].age_time.as_deref(),
+            Some("3h")
+        );
         assert_eq!(detail.inputs[1].ring_members[0].height, Some(300));
     }
 

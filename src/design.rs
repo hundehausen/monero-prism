@@ -745,7 +745,8 @@ fn tx_detail_body(tx: &TxDetail, tools_enabled: bool, on_chain_page: bool) -> Ht
                                             th { "#" }
                                             th class="num" { "Global index" }
                                             th { "Block" }
-                                            th class="num" { "Age" }
+                                            th class="num" { "Age (blocks)" }
+                                            th class="num" title="Estimated at 2 minutes per block" { "Age (time)" }
                                             th { "Transaction" }
                                             th { "Public key" }
                                             th class="num" { "Unlocked" }
@@ -759,8 +760,11 @@ fn tx_detail_body(tx: &TxDetail, tools_enabled: bool, on_chain_page: bool) -> Ht
                                                 td data-label="Block" class="mono nowrap" {
                                                     @if let Some(h) = m.height { a href=(format!("/block/{h}")) { (h) } } @else { "—" }
                                                 }
-                                                td data-label="Age" class="num nowrap muted" {
-                                                    @if let Some(a) = m.age_blocks { "−" (commas(a as u128)) } @else { "—" }
+                                                td data-label="Age (blocks)" class="num nowrap muted" {
+                                                    @if let Some(a) = m.age_blocks { (commas(a as u128)) } @else { "—" }
+                                                }
+                                                td data-label="Age (time)" class="num nowrap muted" {
+                                                    @if let Some(t) = &m.age_time { (t) } @else { "—" }
                                                 }
                                                 td data-label="Transaction" class="mono wide" title=[m.txid.as_deref()] {
                                                     @if let Some(t) = &m.txid { a href=(format!("/tx/{t}")) { (short_hash(t)) } } @else { "—" }
