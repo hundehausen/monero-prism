@@ -99,15 +99,15 @@ fn tools_markup(network: Option<Node>, values: &ToolValues, error: Option<&ToolE
     let raw_form_error = error.and_then(|e| e.form_message(ToolForm::Raw));
     let content = html! {
         div class="page-head" {
-            div {
-                p class="eyebrow" { "Private checks, server-side" }
-                h1 { "Tools" }
-            }
+            h1 { "Verification tools" }
         }
         (key_notice())
         (explore::inspectors(values, error))
-        section class="panel" {
-            h2 class="panel-title" { "Decode outputs" }
+        @if error.is_none() && !values.decode_tx.is_empty() {
+            p class="small muted" { "Transaction " code { (short_hash(&values.decode_tx)) } " is ready to check below." }
+        }
+        details class="panel" open[error.is_some_and(|e| e.form == ToolForm::Decode)] {
+            summary { "Decode outputs" }
             p class="muted small" { "Find outputs and decrypt their amounts. For a subaddress, use the account's root private view key." }
             form class="tool-form" method="post" action=(theme::link("/tools/decode-outputs")) autocomplete="off" {
                 @if let Some(message) = decode_form_error {
@@ -146,9 +146,9 @@ fn tools_markup(network: Option<Node>, values: &ToolValues, error: Option<&ToolE
                 button type="submit" { "Decode outputs" }
             }
         }
-        section class="panel" {
-            h2 class="panel-title" { "Prove or check a payment" }
-            p class="muted small" { "Given the recipient's address and the transaction's private key (get_tx_key in the wallet), verify that the transaction paid that address and see how much." }
+        details class="panel" open[error.is_some_and(|e| e.form == ToolForm::Prove)] {
+            summary { "Prove or check a payment" }
+            p class="muted small" { "Use the transaction key from your wallet (get_tx_key) to check how much the recipient received." }
             form class="tool-form" method="post" action=(theme::link("/tools/prove-payment")) autocomplete="off" {
                 @if let Some(message) = prove_form_error {
                     p class="notice warn" role="alert" tabindex="-1" autofocus { (message) }
@@ -187,9 +187,9 @@ fn tools_markup(network: Option<Node>, values: &ToolValues, error: Option<&ToolE
                 button type="submit" { "Check payment" }
             }
         }
-        section class="panel" {
-            h2 class="panel-title" { "Inspect raw transaction hex" }
-            p class="muted small" { "Decode a signed raw Monero transaction locally on the server. It is not checked against the chain; fields come from the serialized transaction itself." }
+        details class="panel" open[error.is_some_and(|e| e.form == ToolForm::Raw)] {
+            summary { "Inspect raw transaction hex" }
+            p class="muted small" { "This server decodes the signed transaction without checking it against the blockchain." }
             form class="tool-form" method="post" action=(theme::link("/tools/raw-tx")) autocomplete="off" {
                 @if let Some(message) = raw_form_error {
                     p class="notice warn" role="alert" tabindex="-1" autofocus { (message) }
@@ -230,7 +230,7 @@ pub fn decode_result_page(result: &DecodeResult, network: Option<Node>) -> HtmlP
         }
         div class="stat-grid" {
             (stat("Matched outputs", &result.matched_count.to_string(), Some(&format!("of {}", result.outputs.len()))))
-            (stat(if incomplete { "Verified subtotal" } else { "Total received" }, &format!("{} XMR", result.total_xmr), Some(&format!("{} Piconero", commas_str(&result.total_atomic)))))
+            (stat(if incomplete { "Verified subtotal" } else { "Total received" }, &format!("{} XMR", result.total_xmr), None))
             (stat("Address type", &result.address_type, Some(&result.network)))
             (confirmation_stat(result.in_pool, result.confirmations))
         }
@@ -325,7 +325,7 @@ pub fn prove_result_page(result: &ProveResult, network: Option<Node>) -> HtmlPag
             p class="notice warn" { "No outputs in this transaction were proven to belong to the supplied address with this transaction key." }
         }
         div class="stat-grid" {
-            (stat("Total", &format!("{} XMR", result.total_xmr), Some(&format!("{} Piconero", commas_str(&result.total_atomic)))))
+            (stat("Total", &format!("{} XMR", result.total_xmr), None))
             (stat("Matched outputs", &result.outputs.len().to_string(), None))
             (confirmation_stat(result.in_pool, result.confirmations))
             (stat("Address type", &result.address_type, Some(&result.network)))

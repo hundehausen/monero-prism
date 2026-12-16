@@ -312,16 +312,17 @@ async fn search_miss_page(
 }
 
 async fn node(state: &AppState, info: &crate::rpc::GetInfo) -> design::Node {
+    let extra = !state.cfg.public_mode && state.rpc.probe_extra().await;
+    node_status(state, info, extra)
+}
+
+fn node_status(state: &AppState, info: &crate::rpc::GetInfo, extra: bool) -> design::Node {
     let synced = info.synchronized && !info.busy_syncing;
     let public_mode = state.cfg.public_mode;
     design::Node {
         name: chain::network_name(info),
         restricted: info.restricted,
-        extra: if public_mode {
-            false
-        } else {
-            state.rpc.probe_extra().await
-        },
+        extra,
         offline: info.offline,
         synced,
         public_mode,
@@ -865,7 +866,22 @@ pub async fn private_search(
 }
 
 pub async fn instance(State(state): State<AppState>) -> design::HtmlPage {
-    design::explore::instance(current_node(&state).await, &state.cfg)
+    let info = state.rpc.get_info().await.ok();
+    let separate_rpc = state.cfg.unrestricted.is_some() && state.cfg.restricted.is_some();
+    let extra = if !state.cfg.public_mode && separate_rpc {
+        state.rpc.get_info_extra().await
+    } else {
+        None
+    };
+    let network = info.as_ref().map(|i| {
+        let available = if separate_rpc {
+            extra.is_some()
+        } else {
+            !i.restricted
+        };
+        node_status(&state, i, !state.cfg.public_mode && available)
+    });
+    design::explore::instance(network, &state.cfg, info.as_deref(), extra.as_deref())
 }
 
 pub async fn share(

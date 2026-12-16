@@ -26,10 +26,7 @@ pub fn page(window: &Window, node: Node, tools_enabled: bool) -> HtmlPage {
     };
     let content = html! {
         div class="page-head" {
-            div {
-                p class="eyebrow" { (node.name) " · Block history" }
-                h1 { "Network charts" }
-            }
+            h1 { "Network charts" }
             nav class="nav" aria-label="Window size" {
                 @for n in RANGES {
                     a class=(nav_class(range == n)) href=(theme::link(format!("/charts?blocks={n}{history}")))
@@ -174,8 +171,7 @@ fn distribution(headers: &[BlockHeader], target: u64) -> Html {
                     span { "Longest " (format_duration(*intervals.iter().max().unwrap() as u64)) }
                 }
                 p class="small muted" {
-                    "The target is a long-run average. Short waits are common and long gaps are possible. "
-                    "Intervals use consecutive block timestamps. The last bar includes all waits of 10 minutes or more."
+                    "Time between consecutive blocks. The last bar groups intervals of 10 minutes or more."
                 }
                 details class="small" {
                     summary { "Interval counts" }

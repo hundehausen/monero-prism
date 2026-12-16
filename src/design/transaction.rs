@@ -39,12 +39,12 @@ pub(super) fn tx_detail_body(tx: &TxDetail, tools_enabled: bool, on_chain_page: 
             }
             @if tx.coinbase {
                 @if let Some(reward) = coinbase_reward {
-                    (stat("Miner reward (XMR)", &crate::format::format_xmr(reward), Some(&format!("{} Piconero", commas(reward)))))
+                    (stat("Miner reward (XMR)", &crate::format::format_xmr(reward), None))
                 } @else {
                     (stat("Miner reward (XMR)", "—", None))
                 }
             } @else {
-                @let fee = stat("Fee (XMR)", tx.fee_xmr.as_deref().unwrap_or("—"), tx.fee_atomic.as_ref().map(|v| format!("{} Piconero",commas_str(v))).as_deref());
+                @let fee = stat("Fee (XMR)", tx.fee_xmr.as_deref().unwrap_or("—"), None);
                 @if let Some(weight) = tx.weight.filter(|w| (1..=crate::fees::MAX_WEIGHT).contains(w)) {
                     a href=(theme::link(format!("/fees?weight={weight}"))) title="Compare current fees for this weight" { (fee) }
                 } @else { (fee) }
@@ -53,7 +53,7 @@ pub(super) fn tx_detail_body(tx: &TxDetail, tools_enabled: bool, on_chain_page: 
             (stat(if tx.pruned_partial { "Available data" } else { "Size" }, &format!("{} B", tx.size), tx.weight.map(|w| format!("Weight {w}")).as_deref()))
         }
         @if tx.outputs.iter().any(|out| out.amount_xmr.is_none()) {
-            p class="notice" { "RingCT hides payment amounts. The fee is public, but only someone with the appropriate keys can verify a payment." }
+            p class="notice" { "RingCT hides payment amounts. The transaction fee is public." }
         }
         details class="panel" {
             summary { "Technical details" }
@@ -143,7 +143,8 @@ pub(super) fn tx_detail_body(tx: &TxDetail, tools_enabled: bool, on_chain_page: 
                             dt { "Amount" }
                             dd class="muted" {
                                 @if input.amount_atomic == "0" && tx.version > 1 { "encrypted (RingCT)" }
-                                @else { (input.amount_atomic) " Piconero" }
+                                @else if let Ok(amount) = input.amount_atomic.parse() { (crate::format::format_xmr(amount)) " XMR" }
+                                @else { "—" }
                             }
                         }
                         @if input.key_offsets.is_empty() {
@@ -340,7 +341,7 @@ pub fn tx_page(
                     }
                 } @else {
                     (refresh_controls(interval, if !pending { "" } else if live { &path } else { "?live=1" }))
-                    a class="btn btn-ghost" href=(theme::link(format!("/share/tx/{}", tx.hash))) { "QR code" }
+                    a href=(theme::link(format!("/share/tx/{}", tx.hash))) { "QR code" }
                 }
                 @if tools_enabled {
                     a class="btn" href=(if live && pending { theme::link(format!("{path}#verify")) } else { "#verify".into() }) { "Verify payment" }
@@ -411,7 +412,7 @@ fn coinbase_transaction_shows_reward_instead_of_fee() {
     let html = tx_detail_body(&detail, false, true).into_string();
     assert!(html.contains("Miner reward (XMR)"));
     assert!(html.contains("0.6"));
-    assert!(html.contains("600,000,000,000 Piconero"));
+    assert!(!html.contains("Piconero"));
     assert!(!html.contains("Fee (XMR)"));
     assert!(!html.contains("Fee rate"));
     assert!(!html.contains("/fees?weight="));

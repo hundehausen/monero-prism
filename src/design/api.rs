@@ -8,23 +8,20 @@ pub fn api_docs_page(
 ) -> HtmlPage {
     let content = html! {
         div class="page-head" {
-            div {
-                p class="eyebrow" { "Read-only JSON" }
-                h1 { "API" }
-            }
+            h1 { "Read-only API" }
+            a href="/api/v1/openapi.json" { "OpenAPI specification" }
         }
-        p class="lede" { "Read-only endpoints return JSON unless marked CSV. " a href="/api/v1/openapi.json" { "OpenAPI specification" } }
         section class="panel" {
             h2 class="panel-title" { "Conventions" }
             dl class="kv kv-wide" {
                 dt { "Base path" }
-                dd class="mono" { "/api/v1" }
+                dd { code { "/api/v1" } " · JSON unless marked CSV" }
                 dt { "Errors" }
                 dd class="mono" { r#"{"error": {"code": "...", "message": "..."}}"# }
                 dt { "Status codes" }
                 dd { "200 OK · 400 invalid argument · 404 not found · 502 daemon unreachable or unusable · 503 unsupported on this node" }
                 dt { "Amounts" }
-                dd { "Piconero amounts are integer strings; XMR amounts are decimal strings. 1 XMR = 1,000,000,000,000 Piconero." }
+                dd { "XMR values are decimal strings. Atomic values are integer strings (10¹² atomic units per XMR)." }
                 @if !public_mode {
                     dt { "Deployment" }
                     dd {
@@ -64,7 +61,7 @@ pub fn api_docs_page(
                         tr { td class="mono" { "GET" } td class="mono" { "/api/v1/tx/{hash}/status" } td { "Confirmations and mempool status without ring lookups." } }
                         tr { td class="mono" { "GET" } td class="mono" { "/api/v1/tx/{hash}/rings" } td { "Members for each input and ages at inclusion." } }
                         tr { td class="mono" { "GET" } td class="mono" { "/api/v1/networkinfo" } td { "Height, difficulty, hashrate, reward, mempool and node stats." } }
-                        tr { td class="mono" { "GET" } td class="mono" { "/api/v1/feeestimate" } td { "Base fee and fee tiers in Piconero per byte and XMR per kB." } }
+                        tr { td class="mono" { "GET" } td class="mono" { "/api/v1/feeestimate" } td { "Base fee and priority rates in XMR/kB and atomic units per byte." } }
                         tr { td class="mono" { "GET" } td class="mono" { "/api/v1/blocks?page=&limit=" } td { "Recent block headers, newest first. limit defaults to 25, max 50." } }
                         tr { td class="mono" { "GET" } td class="mono" { "/api/v1/blocks/{start}/{end}" } td { "Inclusive block header range. At most 100 blocks." } }
                         tr { td class="mono" { "GET" } td class="mono" { "/api/v1/block/{height-or-hash}" } td { "One block header with transaction summaries." } }
@@ -80,7 +77,7 @@ pub fn api_docs_page(
             }
         }
         section class="panel" {
-            h2 class="panel-title" { "Also" }
+            h2 class="panel-title" { "Health checks" }
             p class="small muted" {
                 "GET " a class="mono" href="/health" { "/health" }
                 @if public_mode {

@@ -189,6 +189,51 @@ async fn series_stats_and_csv_share_a_window_and_handle_backwards_time() {
 }
 
 #[tokio::test]
+async fn instance_attributes_chain_data_to_the_fallback_only_in_private_mode() {
+    let primary = serve(Router::new().route(
+        "/json_rpc",
+        post(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+    ))
+    .await;
+    let fallback = serve(Router::new().route(
+        "/secret-path/json_rpc",
+        post(|| async { Json(json!({"result":{"status":"OK","height":42,"nettype":"mainnet","synchronized":true,"restricted":true,"version":"test-daemon"}})) }),
+    )).await;
+    let client = rpc::http_client_builder().build().unwrap();
+    for public in [false, true] {
+        let mut cfg = test_config(primary.clone(), true);
+        cfg.public_mode = public;
+        cfg.fallbacks.push(config::EndpointConfig {
+            url: format!("{fallback}/secret-path"),
+        });
+        let base = serve(build_router(AppState::new(cfg).unwrap())).await;
+        let html = client
+            .get(format!("{base}/instance"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(html.contains("View on GitHub") && html.contains(config::VERSION));
+        assert!(
+            !html.contains("secret-path") && !html.contains("How to read a Monero transaction")
+        );
+        for value in [
+            primary.as_str(),
+            fallback.as_str(),
+            "Using fallback",
+            "Fallback 1",
+            "test-daemon",
+            "Connected · synced",
+            "#41",
+        ] {
+            assert_eq!(html.contains(value), !public, "{value}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn fallback_skips_wrong_network_and_does_not_retry_auth_failures() {
     let primary = serve(Router::new().route(
         "/json_rpc",

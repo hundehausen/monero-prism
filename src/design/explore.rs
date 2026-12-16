@@ -1,5 +1,9 @@
 use super::{HtmlPage, Node, ToolError, ToolField, ToolForm, ToolValues, layout, panel, theme};
-use crate::{config::Config, crypto, rpc::GetBlockResult};
+use crate::{
+    config::{Config, EndpointConfig, VERSION},
+    crypto,
+    rpc::{GetBlockResult, GetInfo},
+};
 use maud::{Html, html};
 use qrcodegen::{QrCode, QrCodeEcc};
 use std::fmt::Write;
@@ -45,7 +49,7 @@ pub fn neighbors(block: &GetBlockResult, hash: &str) -> Html {
         return html! {};
     }
     html! {
-        nav class="panel-head small" aria-label="Transactions in this block" {
+        nav class="panel-head small neighbors" aria-label="Transactions in this block" {
             @if i > 0 { a href=(theme::link(format!("/tx/{}",ids[i-1]))) { "← Previous transaction" } }
             span class="muted" { (i+1) " of " (ids.len()) " in block #" (block.block_header.height) }
             @if let Some(next) = ids.get(i+1) { a href=(theme::link(format!("/tx/{next}"))) { "Next transaction →" } }
@@ -53,27 +57,91 @@ pub fn neighbors(block: &GetBlockResult, hash: &str) -> Html {
     }
 }
 
-pub fn instance(node: Option<Node>, cfg: &Config) -> HtmlPage {
-    let content = html! {
-        div class="page-head" { h1 { "Privacy & instance" } }
-        (panel("What this server sees", html! {
-            p { "Prism serves plain HTML without JavaScript, cookies, analytics or external assets. It does not keep access logs. The server and any reverse proxy can see your IP address and requests. A proxy may keep its own logs." }
-            p { "Search sends your query in a POST body and displays the result at /search. The explorer and its configured nodes still see lookups. Opening a permalink puts the block hash or TXID in the URL. Browsers may retain form history." }
-            p { "Light and dark themes travel in internal links. Auto follows your system setting." }
-            p { "The explorer caches public chain data in memory. It does not store verification submissions." }
-        }))
-        (panel("Available here", html! {
-            dl class="kv kv-wide" {
-                dt { "Network" } dd { (node.as_ref().map_or("Unavailable",|n| n.name.as_str())) }
-                dt { "Verification tools" } dd {
-                    @if cfg.disable_tools { "Disabled" }
-                    @else { a href=(theme::link("/tools")) { "Enabled" } ". This server receives addresses, submitted keys and raw transactions. Key images are sent to the node." }
-                }
-                dt { "Mempool times" } dd { (if cfg.hide_mempool_times { "Hidden" } else { "Shown when available" }) }
-                dt { "Read-only API" } dd { a href=(theme::link("/api")) { "Documentation" } }
+fn connection(
+    role: &str,
+    endpoint: &EndpointConfig,
+    info: Option<&GetInfo>,
+    inactive: &str,
+) -> Html {
+    let origin = reqwest::Url::parse(&endpoint.url)
+        .map(|url| url.origin().ascii_serialization())
+        .unwrap_or_default();
+    html! {
+        li {
+            div {
+                strong { (role) }
+                div class="mono muted" { (origin) }
             }
-        }))
-        (glossary())
+            @if let Some(i) = info {
+                div {
+                    (if i.restricted {"Restricted"} else {"Unrestricted"}) " RPC"
+                    div class="mono muted" {
+                        (crate::chain::network_name(i)) " · #" (super::commas(crate::chain::top_height(i).into()))
+                        @if !i.version.is_empty() { " · v" (i.version) }
+                    }
+                }
+                @if i.offline { span class="badge badge-warn" { "Node offline" } }
+                @else if !i.synchronized || i.busy_syncing { span class="badge badge-warn" { "Syncing" } }
+                @else { span class="sync" { "Connected · synced" } }
+            } @else {
+                span class="muted small" { (inactive) }
+            }
+        }
+    }
+}
+
+pub fn instance(
+    node: Option<Node>,
+    cfg: &Config,
+    info: Option<&GetInfo>,
+    extra: Option<&GetInfo>,
+) -> HtmlPage {
+    let content = html! {
+        div class="instance-head" {
+            img src="/assets/icon.svg" width="104" height="104" alt="";
+            div {
+                h1 { "Monero Prism" }
+                p class="mono muted" { "v" (VERSION) " · " (if cfg.public_mode { "Public mode" } else { "Private mode" }) }
+            }
+            a class="btn" href="https://github.com/hundehausen/monero-prism" { "View on GitHub ↗" }
+        }
+        @if !cfg.public_mode {
+            (panel("Node connections", html! {
+                ul class="connections" {
+                    @if let Some(primary) = cfg.restricted.as_ref().or(cfg.unrestricted.as_ref()) {
+                        (connection("Primary", primary, info.filter(|i| i.source_index == 0),
+                            if info.is_some() { "Using fallback" } else { "Unavailable" }))
+                    }
+                    @for (index, endpoint) in cfg.fallbacks.iter().enumerate() {
+                        (connection(&format!("Fallback {}", index+1), endpoint,
+                            info.filter(|i| i.source_index == index+1), "Not in use"))
+                    }
+                    @if let Some(endpoint) = cfg.unrestricted.as_ref().filter(|_| cfg.restricted.is_some()) {
+                        (connection("Extra RPC", endpoint, extra, "Unrestricted RPC unavailable"))
+                    }
+                }
+            }))
+        }
+        div class="charts" {
+            (panel("Privacy", html! {
+                p { "Prism uses no JavaScript, cookies or third-party assets. It keeps no access logs. This server and any reverse proxy can see your IP address and requests. Proxies may log them." }
+                p { "Search keeps queries out of the URL. Nodes still see lookups, and your browser may save form history. Permalinks include the block hash or transaction ID." }
+                @if !cfg.disable_tools {
+                    p { "This server receives addresses, keys and raw transactions but does not store them. It sends key images to the node." }
+                }
+            }))
+            (panel("This instance", html! {
+                dl class="kv kv-wide" {
+                    dt { "Network" } dd { (node.as_ref().map_or("Unavailable",|n| n.name.as_str())) }
+                    dt { "Verification tools" } dd {
+                        @if cfg.disable_tools { "Disabled" }
+                        @else { a href=(theme::link("/tools")) { "Enabled" } }
+                    }
+                    dt { "Mempool times" } dd { (if cfg.hide_mempool_times { "Hidden" } else { "Shown when available" }) }
+                    dt { "Read-only API" } dd { a href=(theme::link("/api")) { "Documentation" } }
+                }
+            }))
+        }
     };
     HtmlPage::ok(layout(
         "Privacy & instance",
@@ -106,8 +174,8 @@ pub fn inspectors(values: &ToolValues, error: Option<&ToolError>) -> Html {
     html! {
         div class="charts" {
             @for (path,name,title,help) in [
-                ("address","address","Inspect address","Check the network, type and checksum here on the server."),
-                ("key-image","key_image","Check key image","The node receives the key image and checks the chain and mempool.")
+                ("address","address","Inspect address","Check the network, address type and checksum."),
+                ("key-image","key_image","Check key image","The node checks the blockchain and mempool for this key image.")
             ] {
                 @let is_address = path == "address";
                 @let field_error = if is_address { address_error } else { key_image_error };
@@ -116,13 +184,14 @@ pub fn inspectors(values: &ToolValues, error: Option<&ToolError>) -> Html {
                 @let input_id = if is_address { "tool-address" } else { "tool-key-image" };
                 @let error_id = if is_address { "tool-address-error" } else { "tool-key-image-error" };
                 section class="panel" {
-                    h2 { (title) }
+                    h2 { (if is_address { "Monero address" } else { "Key image" }) }
                     p class="small muted" { (help) }
                     form class="tool-form" method="post" action=(theme::link(format!("/tools/{path}"))) autocomplete="off" {
                         @if let Some(message) = form_error {
                             p class="notice warn" role="alert" tabindex="-1" autofocus { (message) }
                         }
                         input id=(input_id) type="text" name=(name) value=(value) aria-label=(title) required spellcheck="false" maxlength="106"
+                            placeholder=(if is_address { "Standard, integrated or subaddress" } else { "64 hex characters" })
                             autofocus[field_error.is_some()]
                             aria-invalid=[field_error.map(|_| "true")]
                             aria-describedby=[field_error.map(|_| error_id)];

@@ -56,6 +56,9 @@ impl std::fmt::Display for RpcError {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GetInfo {
+    /// Index in the primary/fallback chain that supplied this cached snapshot.
+    #[serde(skip)]
+    pub source_index: usize,
     pub height: u64,
     pub top_block_hash: String,
     pub difficulty: u64,
@@ -606,8 +609,21 @@ impl Rpc {
         route: &str,
         body: Value,
     ) -> Result<T, RpcError> {
+        self.request_with_source(route, body)
+            .await
+            .map(|(_, value)| value)
+    }
+
+    async fn request_with_source<T: DeserializeOwned>(
+        &self,
+        route: &str,
+        body: Value,
+    ) -> Result<(usize, T), RpcError> {
         if self.fallbacks.is_empty() {
-            return self.request_at(&self.primary, route, body).await;
+            return self
+                .request_at(&self.primary, route, body)
+                .await
+                .map(|v| (0, v));
         }
         let cooling = self
             .retry_primary_after
@@ -657,7 +673,7 @@ impl Rpc {
                     }
                     last = e;
                 }
-                other => return other,
+                other => return other.map(|v| (i, v)),
             }
         }
         *self.retry_primary_after.lock().unwrap() = None;
@@ -715,7 +731,10 @@ impl Rpc {
         let info = self
             .cache
             .get_or_load(CacheKey::Info, Duration::from_secs(5), || async {
-                let info: GetInfo = self.primary_request("get_info", json!({})).await?;
+                let (index, mut info) = self
+                    .request_with_source::<GetInfo>("get_info", json!({}))
+                    .await?;
+                info.source_index = index;
                 self.check_network(&info)?;
                 let height = crate::chain::top_height(&info);
                 let mut tip = self.tip.lock().unwrap();

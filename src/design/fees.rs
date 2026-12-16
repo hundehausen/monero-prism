@@ -9,12 +9,7 @@ pub fn page(fee: &FeeEstimate, weight: u64, node: Option<Node>, tools: bool) -> 
     let rows = quotes(fee, weight);
     let content = html! {
         div class="page-head" {
-            div {
-                p class="eyebrow" { "Network fees" }
-                h1 { "Fee calculator" }
-                p class="lede" { "Compare current priority rates for the same transaction weight." }
-            }
-            a class="btn btn-ghost" href="" { "↻ Refresh rates" }
+            h1 { "Fee calculator" }
         }
         section class="panel" {
             form class="measure-form" method="get" action="/fees" {
@@ -24,15 +19,14 @@ pub fn page(fee: &FeeEstimate, weight: u64, node: Option<Node>, tools: bool) -> 
                 button type="submit" { "Calculate" }
             }
             p class="small muted" {
-                "Use the weight shown on a transaction page. Size in bytes is a rough estimate for small transactions."
+                "Use the weight on the transaction page. For small transactions, the size in bytes is a close estimate."
             }
             @if !rows.is_empty() {
                 table class="records" {
                     thead {
                         tr {
                             th { "Priority" }
-                            th class="num" { "Piconero / weight unit" }
-                            th class="num" { "Fee (piconero)" }
+                            th class="num" { "XMR / 1,000 weight units" }
                             th class="num" { "Fee (XMR)" }
                         }
                     }
@@ -40,17 +34,16 @@ pub fn page(fee: &FeeEstimate, weight: u64, node: Option<Node>, tools: bool) -> 
                         @for (priority,rate,total) in rows {
                             tr {
                                 td { (priority) }
-                                td class="num" data-label="Piconero / weight unit" { (commas(rate.into())) }
-                                td class="num" data-label="Fee (piconero)" { (commas(total)) }
+                                td class="num" data-label="XMR / 1,000 weight units" { (format_xmr(u128::from(rate)*1000)) }
                                 td class="num" data-label="Fee (XMR)" { strong { (format_xmr(total)) } }
                             }
                         }
                     }
                 }
                 p class="small muted" {
-                    "Estimates use the node's current rates for weight " (commas(weight.into())) ". "
+                    "Weight: " (commas(weight.into())) ". "
                     @if fee.quantization_mask > 1 {
-                        "Fees round up to multiples of " (commas(fee.quantization_mask.into())) " piconero. "
+                        "Fees round up to multiples of " (format_xmr(fee.quantization_mask.into())) " XMR. "
                     }
                     "Priority does not guarantee a confirmation time."
                 }

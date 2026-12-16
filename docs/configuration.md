@@ -40,6 +40,11 @@ verified against compiled-in Mozilla roots (`webpki-roots`).
 
 ## RPC modes and degradation
 
+In private mode, `/instance` shows each configured RPC origin (scheme, host
+and port). It shows sync status and height for the node that supplied the
+latest chain snapshot and for the optional unrestricted endpoint. Inactive
+fallbacks are listed without contacting them. Public mode hides this section.
+
 - **Restricted RPC only**: browsing, block/tx pages, raw hex, search, mempool,
   ring member lookup and all verification tools work. Peer counts and node
   version show as hidden, and alt blocks shows an explanation.

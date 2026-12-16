@@ -6,17 +6,11 @@ fn pager(prev: Option<String>, next: Option<String>, page: u64, last: u64) -> Ht
             @if let Some(href) = prev {
                 a class="btn btn-ghost" href=(theme::link("/")) { "First" }
                 a class="btn btn-ghost" rel="prev" href=(theme::link(href)) { "Newer" }
-            } @else {
-                span class="btn btn-ghost disabled" { "First" }
-                span class="btn btn-ghost disabled" { "Newer" }
             }
             span class="pager-label muted" { (commas(page as u128 + 1)) " / " (commas(last as u128 + 1)) }
             @if let Some(href) = next {
                 a class="btn btn-ghost" rel="next" href=(theme::link(href)) { "Older" }
                 a class="btn btn-ghost" href=(theme::link(format!("/page/{last}"))) { "Last" }
-            } @else {
-                span class="btn btn-ghost disabled" { "Older" }
-                span class="btn btn-ghost disabled" { "Last" }
             }
         }
     }
@@ -134,8 +128,8 @@ pub fn home_page(
             a href=(theme::link("/mempool")) {
                 (stat("Mempool", &format!("{} pending", net.mempool_txs), net.mempool_bytes.map(crate::format::format_bytes).as_deref()))
             }
-            @if let Some(fee) = &net.fee_base_per_byte {
-                a href=(theme::link("/fees")) { (stat("Base fee", &commas_str(fee), Some("Piconero / byte"))) }
+            @if let Some(fee) = &net.fee_base_xmr_per_kb {
+                a href=(theme::link("/fees")) { (stat("Base fee", fee, Some("XMR / kB"))) }
             }
         }
 
@@ -143,7 +137,6 @@ pub fn home_page(
             section class="panel block-list" {
                 div class="panel-head" {
                     h2 class="panel-title" { (page_label) }
-                    span class="muted small" { "newest first" }
                 }
                 @if blocks.is_empty() {
                     p class="empty" { "No blocks are available here yet. " a href=(theme::link("/")) { "Check the latest blocks" } }
@@ -260,19 +253,19 @@ pub fn block_page(
                 @if let Some(next) = block.next_height {
                     a class="btn btn-ghost" href=(theme::link(format!("/block/{next}"))) { "Next block →" }
                 }
-                a class="btn btn-ghost" href=(theme::link(format!("/charts?end={}", h.height))) { "Chart history" }
+                a href=(theme::link(format!("/charts?end={}", h.height))) { "Charts" }
                 @if private {
                     a class="btn btn-ghost" href=(theme::link(format!("/block/{}",h.hash))) title="Open the block hash in the address bar" { "Permalink" }
                 } @else if crate::format::valid_hash(&h.hash) {
-                    a class="btn btn-ghost" href=(theme::link(format!("/share/block/{}", h.hash))) { "QR code" }
+                    a href=(theme::link(format!("/share/block/{}", h.hash))) { "QR code" }
                 }
                 @if block.raw_available {
-                    a class="btn btn-ghost" href=(format!("/block/{}/raw", h.hash)) { "Raw hex" }
+                    a href=(format!("/block/{}/raw", h.hash)) { "Raw hex" }
                 }
             }
         }
 
-        div class="stat-grid" {
+        div class="stat-grid block-stats" {
             (stat("Timestamp", &h.timestamp_utc, Some(&h.age_display)))
             (stat("Transactions", &block.tx_count.to_string(), Some(&format!("miner + {}", block.txs.len()))))
             (stat("Block weight", &commas(h.block_weight as u128), block.raw_available.then(|| format!("block blob {}", crate::format::format_bytes(block.raw_size_bytes))).as_deref()))
@@ -292,7 +285,7 @@ pub fn block_page(
                 p class="muted small" { "Miner transaction: " a class="mono" href=(theme::link(format!("/tx/{miner}"))) { (short_hash(miner)) } }
             }
             @if block.txs.is_empty() {
-                p class="empty" { "This block contains no non-coinbase transactions." }
+                p class="empty" { "This block contains only the miner reward." }
             } @else {
                 div class="table-wrap" {
                     table class="records" {
@@ -370,10 +363,7 @@ pub fn altblocks_page(
 ) -> HtmlPage {
     let content = html! {
         div class="page-head" {
-            div {
-                p class="eyebrow" { "Alternative chains" }
-                h1 { "Alt blocks" }
-            }
+            h1 { "Alternative blocks" }
         }
         @if view.available && let Some(reason) = &view.reason { p class="notice warn" { (reason) } }
         @if !view.available {
@@ -383,7 +373,7 @@ pub fn altblocks_page(
             }
         } @else if view.total == 0 {
             section class="panel" {
-                p class="empty" { "No alternative blocks are currently known by this node." }
+                p class="empty" { "This node has no blocks outside the main chain." }
             }
         } @else {
             p class="muted small" { "Showing " (view.blocks.len()) " of " (view.total) " known alternative blocks." }

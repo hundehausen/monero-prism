@@ -56,16 +56,13 @@ pub fn mempool_page(
 
     let content = html! {
         div class="page-head" {
-            div {
-                p class="eyebrow" { "Unconfirmed transactions" }
-                h1 { "Mempool" }
-            }
+            h1 { "Mempool" }
             (refresh_controls(interval, &pool_href(&mp.sort, &mp.order, !live, mp.page)))
         }
         div class="stat-grid" {
-            (stat("Transactions", &mp.stats.txs_total.to_string(), Some(&format!("showing {} · {} hashes in pool", mp.txs.len(), mp.total_hashes))))
-            (stat("Bytes", &crate::format::format_bytes(mp.stats.bytes_total), Some(&format!("median {} B", mp.stats.bytes_med))))
-            (stat("Total fees", &format!("{} XMR", crate::format::format_xmr(mp.stats.fee_total as u128)), None))
+            (stat("Transactions", &mp.stats.txs_total.to_string(), (mp.txs.len() as u64 != mp.stats.txs_total).then(|| format!("{} shown", mp.txs.len())).as_deref()))
+            (stat("Pool size", &crate::format::format_bytes(mp.stats.bytes_total), Some(&format!("median {} B", mp.stats.bytes_med))))
+            (stat("Total fees (XMR)", &crate::format::format_xmr(mp.stats.fee_total as u128), None))
             (stat("Oldest", &if mp.stats.oldest > 0 { crate::format::format_age(mp.stats.oldest, crate::format::now_unix()) } else { "—".into() }, None))
         }
         @if mp.pages > 1 {

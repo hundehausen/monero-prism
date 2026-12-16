@@ -134,7 +134,7 @@ fn layout_with_search(
                 meta name="description" content="A minimal, zero-JavaScript, privacy-first Monero block explorer.";
                 title { (title) " · monero-prism" }
                 link rel="icon" href="/assets/icon.svg" type="image/svg+xml";
-                link rel="stylesheet" href="/static/style.css?v=11";
+                link rel="stylesheet" href="/static/style.css?v=12";
             }
             body {
                 a class="skip" href="#main" { "Skip to content" }
@@ -239,8 +239,10 @@ fn panel(title: &str, body: Html) -> Html {
 fn refresh_controls(interval: Option<u16>, toggle_url: &str) -> Html {
     html! {
         div class="refresh" {
-            span { "Updated " (crate::format::format_utc(crate::format::now_unix())) }
-            a class="btn btn-ghost" href="" { "↻ Refresh" }
+            @let updated = crate::format::format_utc(crate::format::now_unix());
+            a class="refresh-time" href="" title=(format!("Refresh · Updated {updated}")) {
+                "↻ Refresh · " (updated.split_once(' ').map_or(updated.as_str(), |(_,time)| time))
+            }
             @if !toggle_url.is_empty() {
                 a class="btn btn-ghost" href=(theme::link(toggle_url)) {
                     @if let Some(seconds) = interval {
@@ -342,12 +344,6 @@ pub fn recovery_page(recovery: Recovery<'_>) -> HtmlPage {
             p class="eyebrow" { (recovery.status.as_u16()) }
             h1 { (recovery.title) }
             p class="lede" { (recovery.message) }
-            @if let Some(query) = recovery.search {
-                form class="search recovery-search" method="post" action=(theme::link("/search")) role="search" {
-                    input type="search" name="q" value=(query) placeholder="TXID, height, hash or date" title="Search by transaction ID (TXID), block height, block hash or UTC date (YYYY-MM-DD)" autocomplete="off" spellcheck="false" required aria-label="Search again";
-                    button type="submit" { "Search again" }
-                }
-            }
             @if !recovery.actions.is_empty() {
                 div class="recovery-actions" {
                     @for action in &recovery.actions {
@@ -369,9 +365,9 @@ pub fn recovery_page(recovery: Recovery<'_>) -> HtmlPage {
                 div class="search-help" {
                     p class="small muted" { "Search accepts:" }
                     ul class="small" {
-                        li { strong { "Block height" } " — e.g. " span class="mono" { "3829156" } }
-                        li { strong { "Block or transaction hash" } " — 64 hexadecimal characters" }
-                        li { strong { "UTC date" } " — e.g. " span class="mono" { "2024-02-29" } " or " span class="mono" { "2024-02-29T12:30:00Z" } }
+                        li { strong { "Block height" } ": " code { "3829156" } }
+                        li { strong { "Block or transaction hash" } ": 64 hexadecimal characters" }
+                        li { strong { "UTC date" } ": " code { "2024-02-29" } " or " code { "2024-02-29T12:30:00Z" } }
                     }
                 }
             }

@@ -1366,8 +1366,8 @@ async fn search_misses_preserve_query_and_offer_recovery() {
     assert!(html.contains("Hash length is incorrect"));
     assert!(html.contains("must be 64 hexadecimal characters (you entered 3)"));
     assert!(html.contains("placeholder=\"TXID, height, hash or date\""));
-    assert!(html.matches("value=\"abc\"").count() >= 2);
-    assert!(html.contains("class=\"search recovery-search\""));
+    assert!(html.contains("type=\"search\" name=\"q\" value=\"abc\""));
+    assert_eq!(html.matches("role=\"search\"").count(), 1);
     assert!(html.contains("Search accepts:"));
     assert!(html.contains("href=\"/\">← Back to blocks"));
 
@@ -1468,8 +1468,8 @@ async fn not_found_pages_offer_recovery_actions() {
     assert_eq!(response.status(), 404);
     let html = response.text().await.unwrap();
     assert!(html.contains("Transaction not found"));
-    assert!(html.matches(&format!("value=\"{hash}\"")).count() >= 2);
-    assert!(html.contains("class=\"search recovery-search\""));
+    assert!(html.contains(&format!("type=\"search\" name=\"q\" value=\"{hash}\"")));
+    assert_eq!(html.matches("role=\"search\"").count(), 1);
     assert!(html.contains("href=\"/mempool\""));
     assert!(html.contains(&format!("href=\"/block/{hash}\"")));
     assert!(html.contains("Back to blocks"));
@@ -1504,5 +1504,5 @@ async fn not_found_pages_offer_recovery_actions() {
     assert!(html.contains("Open mempool"));
     assert!(html.contains("Verification tools"));
     assert!(html.contains("href=\"/tools\""));
-    assert!(!html.contains("recovery-search"));
+    assert_eq!(html.matches("role=\"search\"").count(), 1);
 }

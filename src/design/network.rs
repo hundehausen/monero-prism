@@ -110,7 +110,7 @@ pub fn page(
                 @if let Some(h) = w.headers.last().filter(|_| limit > 0) {
                     p class="mono" { (commas(h.block_weight.into())) " / " (commas(limit.into())) " · " (format!("{:.1}%",h.block_weight as f64 * 100.0 / limit as f64)) }
                     progress class="capacity" max=(limit) value=(h.block_weight.min(limit)) aria-label="Weight against current limit" {}
-                    p class="small muted" { "Last block in this window compared with the current network limit. Historical limits can differ." }
+                    p class="small muted" { "Last block compared with the current limit. Historical limits may differ." }
                 } @else { p class="empty" { "No block weight limit available." } }
             }))
             (panel("Transaction fee distribution", fee_distribution(fees)))
@@ -178,7 +178,7 @@ pub fn mining(w: &Window, rate: u64, node: Node, tools: bool) -> HtmlPage {
                     }
                     (stat("Solo block interval", &format!("{:.2}",1.0 / daily),Some("Expected days")))
                 }
-                p class="small muted" { "These are long-run averages with constant difficulty and hashrate. Actual rewards vary. Pool fees and electricity costs are excluded." }
+                p class="small muted" { "Averages assume steady difficulty and hashrate. Rewards vary and exclude pool fees and electricity costs." }
             } @else { p class="empty" { "Waiting for difficulty and block rewards." } }
         }
     };
