@@ -15,12 +15,14 @@
   publish as a Tor hidden service.
 
 The search bar submits `POST /search` and renders the result there without a
-redirect. The query stays out of the address bar and HTTP request target.
-The explorer and its RPC nodes still see lookups. A reverse proxy can read
-request bodies, and browsers may retain submitted forms. Following links
-from the result uses ordinary URLs. Permalinks and live transaction tracking
-put the identifier in the address bar. Existing `GET /search?q=...` links
-still redirect to the block or transaction. `/instance` describes these limits.
+redirect. Failed searches stay on `/search` with the query prefilled in the
+form and recovery actions. The query stays out of the address bar and HTTP
+request target. The explorer and its RPC nodes still see lookups. A reverse
+proxy can read request bodies, and browsers may retain submitted forms.
+Following links from the result uses ordinary URLs. Permalinks and live
+transaction tracking put the identifier in the address bar. Existing
+`GET /search?q=...` links still redirect to the block or transaction.
+`/instance` describes these limits.
 
 See also [public deployments](configuration.md#public-deployments) and
 [verification tools](tools.md).

@@ -2,7 +2,7 @@ use crate::chain;
 use crate::crypto;
 use crate::design;
 use crate::design::theme;
-use crate::design::{ToolError, ToolField, ToolForm, ToolValues};
+use crate::design::{Recovery, RecoveryAction, ToolError, ToolField, ToolForm, ToolValues};
 use crate::format::valid_hash;
 use crate::rpc::{BlockRef, RpcError};
 use crate::state::AppState;
@@ -67,6 +67,248 @@ fn bad_page(state: &AppState, title: &str, message: &str) -> design::HtmlPage {
         None,
         !state.cfg.disable_tools,
     )
+}
+
+fn home_action() -> RecoveryAction {
+    RecoveryAction::link("← Back to blocks", theme::link("/"))
+}
+
+fn looks_like_date(input: &str) -> bool {
+    let bytes = input.as_bytes();
+    bytes.len() >= 5 && bytes[..4].iter().all(u8::is_ascii_digit) && matches!(bytes[4], b'-' | b'/')
+}
+
+fn looks_like_address(input: &str) -> bool {
+    let len = input.chars().count();
+    (80..=120).contains(&len)
+        && matches!(
+            input.chars().next(),
+            Some('4' | '5' | '7' | '8' | '9' | 'A' | 'B')
+        )
+        && !input.chars().any(char::is_whitespace)
+        && !input.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+async fn search_miss_page(
+    state: &AppState,
+    query: &str,
+    network: Option<design::Node>,
+    tools: bool,
+) -> design::HtmlPage {
+    let q = query.trim();
+    let mut actions = vec![home_action()];
+    if q.is_empty() {
+        return design::recovery_page(Recovery {
+            status: StatusCode::BAD_REQUEST,
+            title: "Enter a search term",
+            message: "Enter a block height, a 64-character block or transaction hash, or a UTC date like 2024-02-29.",
+            network,
+            tools_enabled: tools,
+            search: Some(query),
+            actions,
+            tips: true,
+        });
+    }
+    if let Some(time) = crate::format::parse_utc(q) {
+        if time > crate::format::now_unix() {
+            return design::recovery_page(Recovery {
+                status: StatusCode::NOT_FOUND,
+                title: "Date is in the future",
+                message: "No block exists after the current time. Try today or an earlier UTC date.",
+                network,
+                tools_enabled: tools,
+                search: Some(query),
+                actions,
+                tips: true,
+            });
+        }
+        let date_only = q.trim_end_matches('Z').len() == 10;
+        let message = if date_only {
+            "No block was found on that UTC date on this node. The date may be before this chain started, or the node may still be syncing."
+        } else {
+            "No block was found within a day of that UTC time on this node. The time may be before this chain started, or the node may still be syncing."
+        };
+        return design::recovery_page(Recovery {
+            status: StatusCode::NOT_FOUND,
+            title: "No block near that date",
+            message,
+            network,
+            tools_enabled: tools,
+            search: Some(query),
+            actions,
+            tips: true,
+        });
+    }
+    if looks_like_date(q) {
+        return design::recovery_page(Recovery {
+            status: StatusCode::BAD_REQUEST,
+            title: "Invalid UTC date",
+            message: "Use YYYY-MM-DD (for example 2024-02-29) or a UTC timestamp like 2024-02-29T12:30:00Z.",
+            network,
+            tools_enabled: tools,
+            search: Some(query),
+            actions,
+            tips: true,
+        });
+    }
+    if looks_like_address(q) {
+        return match crypto::parse_address(q) {
+            Ok(_) => {
+                if tools {
+                    actions.push(RecoveryAction::post(
+                        "Inspect this address",
+                        theme::link("/tools/address"),
+                        "address",
+                        q,
+                    ));
+                }
+                design::recovery_page(Recovery {
+                    status: StatusCode::BAD_REQUEST,
+                    title: "That looks like a Monero address",
+                    message: "Search finds blocks and transactions, not addresses. Use the address inspector to check its network, type, and checksum.",
+                    network,
+                    tools_enabled: tools,
+                    search: Some(query),
+                    actions,
+                    tips: false,
+                })
+            }
+            Err(message) => design::recovery_page(Recovery {
+                status: StatusCode::BAD_REQUEST,
+                title: "Invalid Monero address",
+                message: &message,
+                network,
+                tools_enabled: tools,
+                search: Some(query),
+                actions,
+                tips: false,
+            }),
+        };
+    }
+    if !valid_hash(q) && q.chars().all(|c| c.is_ascii_digit()) {
+        let Ok(height) = q.parse::<u64>() else {
+            return design::recovery_page(Recovery {
+                status: StatusCode::BAD_REQUEST,
+                title: "Invalid block height",
+                message: "Block heights must be whole numbers within the chain range.",
+                network,
+                tools_enabled: tools,
+                search: Some(query),
+                actions,
+                tips: true,
+            });
+        };
+        if let Ok(info) = state.rpc.get_info().await {
+            let tip = chain::top_height(&info);
+            if height > tip {
+                actions.insert(
+                    0,
+                    RecoveryAction::link("Latest block", theme::link(format!("/block/{tip}"))),
+                );
+                let message = format!(
+                    "This node is at block #{tip}; height {height} has not been reached yet."
+                );
+                return design::recovery_page(Recovery {
+                    status: StatusCode::NOT_FOUND,
+                    title: "Block is above the current tip",
+                    message: &message,
+                    network,
+                    tools_enabled: tools,
+                    search: Some(query),
+                    actions,
+                    tips: true,
+                });
+            }
+        }
+        let message = format!("No block exists at height {height} on this node.");
+        return design::recovery_page(Recovery {
+            status: StatusCode::NOT_FOUND,
+            title: "Block not found",
+            message: &message,
+            network,
+            tools_enabled: tools,
+            search: Some(query),
+            actions,
+            tips: true,
+        });
+    }
+    if let Some(rest) = q.strip_prefix("0x").or_else(|| q.strip_prefix("0X"))
+        && valid_hash(rest)
+    {
+        return design::recovery_page(Recovery {
+            status: StatusCode::BAD_REQUEST,
+            title: "Remove the 0x prefix",
+            message: "Monero block and transaction hashes are 64 hexadecimal characters without a 0x prefix.",
+            network,
+            tools_enabled: tools,
+            search: Some(query),
+            actions,
+            tips: true,
+        });
+    }
+    if valid_hash(q) {
+        let lower = q.to_ascii_lowercase();
+        actions.push(RecoveryAction::link(
+            "Open mempool",
+            theme::link("/mempool"),
+        ));
+        if tools {
+            actions.push(RecoveryAction::link(
+                "Use TXID in verification tools",
+                theme::link(format!("/tools?tx={lower}")),
+            ));
+        }
+        return design::recovery_page(Recovery {
+            status: StatusCode::NOT_FOUND,
+            title: "No matching block or transaction",
+            message: "No block or transaction with that hash exists in the chain or mempool on this node. Check the hash for typos, or wait a moment and search again if it was just broadcast.",
+            network,
+            tools_enabled: tools,
+            search: Some(query),
+            actions,
+            tips: true,
+        });
+    }
+    if q.chars().all(|c| c.is_ascii_hexdigit()) {
+        let len = q.chars().count();
+        let message = format!(
+            "A block or transaction hash must be 64 hexadecimal characters (you entered {len})."
+        );
+        return design::recovery_page(Recovery {
+            status: StatusCode::BAD_REQUEST,
+            title: "Hash length is incorrect",
+            message: &message,
+            network,
+            tools_enabled: tools,
+            search: Some(query),
+            actions,
+            tips: true,
+        });
+    }
+    let len = q.chars().count();
+    let hex_chars = q.chars().filter(|c| c.is_ascii_hexdigit()).count();
+    if (32..=80).contains(&len) && hex_chars * 2 >= len {
+        return design::recovery_page(Recovery {
+            status: StatusCode::BAD_REQUEST,
+            title: "Invalid hash characters",
+            message: "A block or transaction hash can only contain hexadecimal characters (0–9, a–f) and must be 64 characters long.",
+            network,
+            tools_enabled: tools,
+            search: Some(query),
+            actions,
+            tips: true,
+        });
+    }
+    design::recovery_page(Recovery {
+        status: StatusCode::NOT_FOUND,
+        title: "Nothing found",
+        message: "That input is not a block height, block hash, transaction hash, or UTC date. Check the format below and try again.",
+        network,
+        tools_enabled: tools,
+        search: Some(query),
+        actions,
+        tips: true,
+    })
 }
 
 async fn node(state: &AppState, info: &crate::rpc::GetInfo) -> design::Node {
@@ -213,32 +455,88 @@ fn parse_tx_hash_input(hash: &str) -> Result<String, String> {
 }
 
 pub async fn page_block(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let tools = !state.cfg.disable_tools;
     let block_ref = match parse_block_ref_input(&id) {
         Ok(b) => b,
-        Err(msg) => return bad_page(&state, "Invalid block", &msg).into_response(),
+        Err(msg) => {
+            let network = current_node(&state).await;
+            return design::recovery_page(Recovery {
+                status: StatusCode::BAD_REQUEST,
+                title: "Invalid block identifier",
+                message: &msg,
+                network,
+                tools_enabled: tools,
+                search: Some(id.trim()),
+                actions: vec![home_action()],
+                tips: true,
+            })
+            .into_response();
+        }
     };
     let info = match state.rpc.get_info().await {
         Ok(i) => i,
         Err(e) => return rpc_error_page(&state, &e).into_response(),
     };
     let network = node(&state, &info).await;
-    let view = match chain::block_view(&state, block_ref).await {
+    let view = match chain::block_view(&state, block_ref.clone()).await {
         Ok(v) => v,
-        Err(e) => {
-            let mut page = rpc_error_page(&state, &e);
-            if matches!(e, RpcError::NotFound) {
-                page = design::error_page(
-                    StatusCode::NOT_FOUND,
-                    "Block not found",
-                    "No block with that height or hash exists on this node.",
-                    Some(network),
-                    !state.cfg.disable_tools,
-                );
-            }
-            return page.into_response();
+        Err(RpcError::NotFound) => {
+            let mut actions = vec![home_action()];
+            let (title, message) = match &block_ref {
+                BlockRef::Height(height) => {
+                    let tip = chain::top_height(&info);
+                    if *height > tip {
+                        actions.insert(
+                            0,
+                            RecoveryAction::link(
+                                "Latest block",
+                                theme::link(format!("/block/{tip}")),
+                            ),
+                        );
+                        (
+                            "Block height is above the tip".to_string(),
+                            format!(
+                                "This node is at block #{tip}; height {height} has not been reached yet."
+                            ),
+                        )
+                    } else {
+                        (
+                            "Block not found".to_string(),
+                            format!(
+                                "No block exists at height {height} on this node. Try searching again or check that the node is fully synced."
+                            ),
+                        )
+                    }
+                }
+                BlockRef::Hash(hash) => {
+                    actions.insert(
+                        0,
+                        RecoveryAction::link(
+                            "Try as a transaction",
+                            theme::link(format!("/tx/{hash}")),
+                        ),
+                    );
+                    (
+                        "Block not found".to_string(),
+                        "No block with that hash exists on this node. Check the hash for typos, or open it as a transaction if you pasted a TXID.".to_string(),
+                    )
+                }
+            };
+            return design::recovery_page(Recovery {
+                status: StatusCode::NOT_FOUND,
+                title: &title,
+                message: &message,
+                network: Some(network),
+                tools_enabled: tools,
+                search: Some(id.trim()),
+                actions,
+                tips: false,
+            })
+            .into_response();
         }
+        Err(e) => return rpc_error_page(&state, &e).into_response(),
     };
-    design::block_page(&view, Some(network), !state.cfg.disable_tools, false).into_response()
+    design::block_page(&view, Some(network), tools, false).into_response()
 }
 
 pub async fn page_block_raw(State(state): State<AppState>, Path(id): Path<String>) -> Response {
@@ -277,7 +575,20 @@ pub async fn page_tx(
 ) -> Response {
     let h = match parse_tx_hash_input(&hash) {
         Ok(h) => h,
-        Err(msg) => return bad_page(&state, "Invalid transaction", &msg).into_response(),
+        Err(msg) => {
+            let network = current_node(&state).await;
+            return design::recovery_page(Recovery {
+                status: StatusCode::BAD_REQUEST,
+                title: "Invalid transaction hash",
+                message: &msg,
+                network,
+                tools_enabled: !state.cfg.disable_tools,
+                search: Some(hash.trim()),
+                actions: vec![home_action()],
+                tips: true,
+            })
+            .into_response();
+        }
     };
     let network = current_node(&state).await;
     render_tx(
@@ -316,13 +627,22 @@ async fn render_tx(
         }
         Err(e) => {
             if matches!(e, RpcError::NotFound) {
-                design::error_page(
-                    StatusCode::NOT_FOUND,
-                    "Transaction not found",
-                    "No transaction with that hash was found in the chain or mempool on this node.",
+                let tools = !state.cfg.disable_tools;
+                let actions = vec![
+                    home_action(),
+                    RecoveryAction::link("Open mempool", theme::link("/mempool")),
+                    RecoveryAction::link("Try as a block", theme::link(format!("/block/{hash}"))),
+                ];
+                design::recovery_page(Recovery {
+                    status: StatusCode::NOT_FOUND,
+                    title: "Transaction not found",
+                    message: "No transaction with that hash was found in the chain or mempool on this node. Check the hash for typos, or wait a moment and search again if it was just broadcast.",
                     network,
-                    !state.cfg.disable_tools,
-                )
+                    tools_enabled: tools,
+                    search: Some(hash),
+                    actions,
+                    tips: false,
+                })
             } else {
                 rpc_error_page(state, &e)
             }
@@ -509,14 +829,12 @@ pub async fn page_search(
             };
             Redirect::to(&theme::link(target)).into_response()
         }
-        Ok(None) => design::error_page(
-            StatusCode::NOT_FOUND,
-            "Nothing found",
-            "Enter a block height, a 64-character block or transaction hash, or a UTC date like 2024-02-29.",
-            None,
-            !state.cfg.disable_tools,
-        )
-        .into_response(),
+        Ok(None) => {
+            let network = current_node(&state).await;
+            search_miss_page(&state, query, network, !state.cfg.disable_tools)
+                .await
+                .into_response()
+        }
         Err(e) => rpc_error_page(&state, &e).into_response(),
     }
 }
@@ -525,7 +843,7 @@ pub async fn private_search(
     State(state): State<AppState>,
     Form(form): Form<HashMap<String, String>>,
 ) -> Response {
-    let query = form.get("q").map_or("", String::as_str);
+    let query = form.get("q").map_or("", |s| s.trim());
     let tools = !state.cfg.disable_tools;
     let network = current_node(&state).await;
     match chain::search(&state, query).await {
@@ -540,13 +858,7 @@ pub async fn private_search(
             }
         }
         Ok(Some(result)) => render_tx(&state, &result.id, network, false, true).await,
-        Ok(None) => design::error_page(
-            StatusCode::NOT_FOUND,
-            "Nothing found",
-            "Check the height, hash or UTC date.",
-            network,
-            tools,
-        ),
+        Ok(None) => search_miss_page(&state, query, network, tools).await,
         Err(e) => rpc_error_page(&state, &e),
     }
     .into_response()
@@ -707,13 +1019,27 @@ pub async fn page_api_docs(State(state): State<AppState>) -> Response {
 }
 
 pub async fn not_found(State(state): State<AppState>) -> design::HtmlPage {
-    design::error_page(
-        StatusCode::NOT_FOUND,
-        "Page not found",
-        "There is nothing at this address.",
-        None,
-        !state.cfg.disable_tools,
-    )
+    let tools = !state.cfg.disable_tools;
+    let mut actions = vec![
+        home_action(),
+        RecoveryAction::link("Open mempool", theme::link("/mempool")),
+    ];
+    if tools {
+        actions.push(RecoveryAction::link(
+            "Verification tools",
+            theme::link("/tools"),
+        ));
+    }
+    design::recovery_page(Recovery {
+        status: StatusCode::NOT_FOUND,
+        title: "Page not found",
+        message: "There is nothing at this address. Try the search bar, or use one of these links.",
+        network: current_node(&state).await,
+        tools_enabled: tools,
+        search: None,
+        actions,
+        tips: false,
+    })
 }
 
 #[derive(Deserialize)]

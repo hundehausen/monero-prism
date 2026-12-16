@@ -66,7 +66,9 @@ node details and disables all tools by default. See [configuration](docs/configu
   `/mining?hashrate=10000` estimates solo block intervals and rewards.
 - **Search**: enter a TXID, block height, block hash or UTC date such as
   `2024-02-29`. Search uses POST to keep the query and result out of the
-  address bar. Choose **Permalink** to open a bookmarkable URL.
+  address bar. Failed searches preserve the query, explain what was wrong,
+  offer recovery links and can hand a pasted address to the address inspector.
+  Choose **Permalink** to open a bookmarkable URL.
 - **Browsing**: move between transactions in the same block, share a block
   or transaction by QR code, and choose a light or dark theme. Internal links
   and forms carry `theme=light` or `theme=dark` between pages without cookies.

@@ -134,7 +134,7 @@ fn layout_with_search(
                 meta name="description" content="A minimal, zero-JavaScript, privacy-first Monero block explorer.";
                 title { (title) " · monero-prism" }
                 link rel="icon" href="/assets/icon.svg" type="image/svg+xml";
-                link rel="stylesheet" href="/static/style.css?v=9";
+                link rel="stylesheet" href="/static/style.css?v=10";
             }
             body {
                 a class="skip" href="#main" { "Skip to content" }
@@ -166,7 +166,7 @@ fn layout_with_search(
                     }
                     div class="search-row" {
                         form class="search" method="post" action=(theme::link("/search")) role="search" {
-                            input type="search" name="q" placeholder="TXID / block height / block hash / UTC date (YYYY-MM-DD)" autocomplete="off" spellcheck="false" required aria-label="Search by transaction ID (TXID), block height, block hash or UTC date";
+                            input type="search" name="q" value=[search] placeholder="TXID / block height / block hash / UTC date (YYYY-MM-DD)" autocomplete="off" spellcheck="false" required aria-label="Search by transaction ID (TXID), block height, block hash or UTC date";
                             button type="submit" { "Search" }
                         }
                     }
@@ -287,4 +287,105 @@ pub fn error_page(
         }
     };
     HtmlPage::status(status, layout(title, network, "", tools_enabled, content))
+}
+
+pub enum RecoveryAction {
+    Link {
+        label: String,
+        href: String,
+    },
+    Post {
+        label: String,
+        action: String,
+        field: String,
+        value: String,
+    },
+}
+
+impl RecoveryAction {
+    pub fn link(label: impl Into<String>, href: impl Into<String>) -> Self {
+        Self::Link {
+            label: label.into(),
+            href: href.into(),
+        }
+    }
+
+    pub fn post(
+        label: impl Into<String>,
+        action: impl Into<String>,
+        field: impl Into<String>,
+        value: impl Into<String>,
+    ) -> Self {
+        Self::Post {
+            label: label.into(),
+            action: action.into(),
+            field: field.into(),
+            value: value.into(),
+        }
+    }
+}
+
+pub struct Recovery<'a> {
+    pub status: StatusCode,
+    pub title: &'a str,
+    pub message: &'a str,
+    pub network: Option<Node>,
+    pub tools_enabled: bool,
+    pub search: Option<&'a str>,
+    pub actions: Vec<RecoveryAction>,
+    pub tips: bool,
+}
+
+pub fn recovery_page(recovery: Recovery<'_>) -> HtmlPage {
+    let content = html! {
+        section class="panel error-panel" {
+            p class="eyebrow" { (recovery.status.as_u16()) }
+            h1 { (recovery.title) }
+            p class="lede" { (recovery.message) }
+            @if let Some(query) = recovery.search {
+                form class="search recovery-search" method="post" action=(theme::link("/search")) role="search" {
+                    input type="search" name="q" value=(query) placeholder="TXID / block height / block hash / UTC date (YYYY-MM-DD)" autocomplete="off" spellcheck="false" required aria-label="Search again";
+                    button type="submit" { "Search again" }
+                }
+            }
+            @if !recovery.actions.is_empty() {
+                div class="recovery-actions" {
+                    @for action in &recovery.actions {
+                        @match action {
+                            RecoveryAction::Link { label, href } => {
+                                a class="btn btn-ghost" href=(href) { (label) }
+                            }
+                            RecoveryAction::Post { label, action, field, value } => {
+                                form class="inline-action" method="post" action=(action) {
+                                    input type="hidden" name=(field) value=(value);
+                                    button class="btn btn-ghost" type="submit" { (label) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            @if recovery.tips {
+                div class="search-help" {
+                    p class="small muted" { "Search accepts:" }
+                    ul class="small" {
+                        li { strong { "Block height" } " — e.g. " span class="mono" { "3829156" } }
+                        li { strong { "Block or transaction hash" } " — 64 hexadecimal characters" }
+                        li { strong { "UTC date" } " — e.g. " span class="mono" { "2024-02-29" } " or " span class="mono" { "2024-02-29T12:30:00Z" } }
+                    }
+                }
+            }
+        }
+    };
+    HtmlPage::status(
+        recovery.status,
+        layout_with_search(
+            recovery.title,
+            recovery.network,
+            "",
+            recovery.tools_enabled,
+            content,
+            recovery.search,
+        ),
+    )
 }

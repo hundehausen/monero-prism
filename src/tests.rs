@@ -1238,3 +1238,192 @@ async fn raw_tx_tool_preserves_escaped_input_and_rejects_incomplete_data() {
     assert!(html.contains(fixture));
     assert!(input_tag(&html, "raw-tx").contains("autofocus"));
 }
+
+#[tokio::test]
+async fn search_misses_preserve_query_and_offer_recovery() {
+    let daemon = serve(
+        Router::new()
+            .route(
+                "/json_rpc",
+                post(|Json(body): Json<Value>| async move {
+                    match body["method"].as_str().unwrap() {
+                        "get_info" => {
+                            Json(json!({"result":{"status":"OK","height":11,"restricted":true}}))
+                        }
+                        "get_block_header_by_height" => {
+                            Json(json!({"error":{"code":-2,"message":"block not found"}}))
+                        }
+                        "get_block_header_by_hash" => Json(json!({
+                            "error":{"code":-5,"message":"Internal error: can't get block by hash"}
+                        })),
+                        method => panic!("unexpected RPC method {method}"),
+                    }
+                }),
+            )
+            .route(
+                "/get_transactions",
+                post(|| async { Json(json!({"status":"OK","txs":[]})) }),
+            ),
+    )
+    .await;
+    let base = serve(build_router(state(daemon, false))).await;
+    let client = rpc::http_client_builder().build().unwrap();
+    let post_search = |path: &'static str, body: String| {
+        let client = client.clone();
+        let url = format!("{base}{path}");
+        async move {
+            let response = client
+                .post(url)
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .body(body)
+                .send()
+                .await
+                .unwrap();
+            (response.status(), response.text().await.unwrap())
+        }
+    };
+
+    let (status, html) = post_search("/search", tool_form_body(&[("q", "abc")])).await;
+    assert_eq!(status, 400);
+    assert!(html.contains("Hash length is incorrect"));
+    assert!(html.contains("must be 64 hexadecimal characters (you entered 3)"));
+    assert!(html.matches("value=\"abc\"").count() >= 2);
+    assert!(html.contains("class=\"search recovery-search\""));
+    assert!(html.contains("Search accepts:"));
+    assert!(html.contains("href=\"/\">← Back to blocks"));
+
+    let (status, html) = post_search("/search", tool_form_body(&[("q", "11")])).await;
+    assert_eq!(status, 404);
+    assert!(html.contains("Block is above the current tip"));
+    assert!(html.contains("block #10"));
+    assert!(html.contains("href=\"/block/10\""));
+    assert!(html.contains("value=\"11\""));
+
+    let hash = "a".repeat(64);
+    let prefixed = format!("0x{hash}");
+    let (status, html) = post_search("/search", tool_form_body(&[("q", prefixed.as_str())])).await;
+    assert_eq!(status, 400);
+    assert!(html.contains("Remove the 0x prefix"));
+    assert!(html.contains("without a 0x prefix"));
+
+    let (status, html) = post_search("/search", tool_form_body(&[("q", hash.as_str())])).await;
+    assert_eq!(status, 404);
+    assert!(html.contains("No matching block or transaction"));
+    assert!(html.contains("href=\"/mempool\""));
+    assert!(html.contains(&format!("href=\"/tools?tx={hash}\"")));
+    assert!(html.matches(&format!("value=\"{hash}\"")).count() >= 2);
+
+    let address = "4ADT1BtbxqEWeMKp9GgPr2NeyJXXtNxvoDawpyA4WpzFcGcoHUvXeijE66DNfohE9r1bQYaBiQjEtKE7CtkTdLwiDznFzra";
+    let (status, html) =
+        post_search("/search?theme=light", tool_form_body(&[("q", address)])).await;
+    assert_eq!(status, 400);
+    assert!(html.contains("data-theme=\"light\""));
+    assert!(html.contains("That looks like a Monero address"));
+    assert!(
+        html.contains(
+            "class=\"inline-action\" method=\"post\" action=\"/tools/address?theme=light\""
+        )
+    );
+    assert!(html.contains(&format!("name=\"address\" value=\"{address}\"")));
+    assert!(html.contains("action=\"/search?theme=light\""));
+    assert!(html.contains("formaction=\"/search?theme=dark\""));
+
+    let (status, html) = post_search("/search", tool_form_body(&[("q", "2024-02-30")])).await;
+    assert_eq!(status, 400);
+    assert!(html.contains("Invalid UTC date"));
+    assert!(html.contains("YYYY-MM-DD"));
+
+    let disabled_daemon = serve(Router::new().route(
+        "/json_rpc",
+        post(|| async { Json(json!({"result":{"status":"OK","height":11,"restricted":true}})) }),
+    ))
+    .await;
+    let unavailable = serve(build_router(state(disabled_daemon, true))).await;
+    let html = client
+        .post(format!("{unavailable}/search"))
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(tool_form_body(&[("q", address)]))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(html.contains("That looks like a Monero address"));
+    assert!(!html.contains("/tools/address"));
+}
+
+#[tokio::test]
+async fn not_found_pages_offer_recovery_actions() {
+    let daemon = serve(
+        Router::new()
+            .route(
+                "/json_rpc",
+                post(|Json(body): Json<Value>| async move {
+                    match body["method"].as_str().unwrap() {
+                        "get_info" => {
+                            Json(json!({"result":{"status":"OK","height":11,"restricted":true}}))
+                        }
+                        "get_block_header_by_hash" => Json(json!({
+                            "error":{"code":-5,"message":"Internal error: can't get block by hash"}
+                        })),
+                        method => panic!("unexpected RPC method {method}"),
+                    }
+                }),
+            )
+            .route(
+                "/get_transactions",
+                post(|| async { Json(json!({"status":"OK","txs":[]})) }),
+            ),
+    )
+    .await;
+    let base = serve(build_router(state(daemon, false))).await;
+    let client = rpc::http_client_builder().build().unwrap();
+
+    let hash = "b".repeat(64);
+    let response = client
+        .get(format!("{base}/tx/{hash}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 404);
+    let html = response.text().await.unwrap();
+    assert!(html.contains("Transaction not found"));
+    assert!(html.matches(&format!("value=\"{hash}\"")).count() >= 2);
+    assert!(html.contains("class=\"search recovery-search\""));
+    assert!(html.contains("href=\"/mempool\""));
+    assert!(html.contains(&format!("href=\"/block/{hash}\"")));
+    assert!(html.contains("Back to blocks"));
+
+    let response = client
+        .get(format!("{base}/block/not-a-hash"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
+    let html = response.text().await.unwrap();
+    assert!(html.contains("Invalid block identifier"));
+    assert!(html.contains("value=\"not-a-hash\""));
+    assert!(html.contains("Search accepts:"));
+    assert!(html.contains("block id must be a decimal height or a 64-character block hash"));
+
+    let response = client.get(format!("{base}/tx/abc")).send().await.unwrap();
+    assert_eq!(response.status(), 400);
+    let html = response.text().await.unwrap();
+    assert!(html.contains("Invalid transaction hash"));
+    assert!(html.contains("(you entered 3)"));
+    assert!(html.contains("value=\"abc\""));
+
+    let response = client
+        .get(format!("{base}/missing-page"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 404);
+    let html = response.text().await.unwrap();
+    assert!(html.contains("Page not found"));
+    assert!(html.contains("Open mempool"));
+    assert!(html.contains("Verification tools"));
+    assert!(html.contains("href=\"/tools\""));
+    assert!(!html.contains("recovery-search"));
+}
