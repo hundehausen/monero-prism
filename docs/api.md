@@ -43,12 +43,16 @@ rendered at `/api`. Download the OpenAPI 3.1 document at
 - `GET /api/v1/rawtransaction/{hash}` (`503` if pruned data unavailable)
 - `GET /api/v1/mempool?page=&sort=&order=&q=&limit=` (sort: `fee_rate`, `fee`, `size`,
   `time`; order: `asc`, `desc`; limit ≤ 250). The hexadecimal prefix `q`
-  applies to the whole hash list. `page` starts at 0. Each page selects 250
-  matching hashes in node order, then sorts and applies `limit`. Use the default
-  limit of 250 to traverse all `pages`. The pool can change between requests.
-  `matched_hashes`, `fetched_txs` and `returned_txs` count matches,
-  fetched transaction records and pending results after the limit, respectively.
-  Missing receive times are `null`. With `MONERO_PRISM_HIDE_MEMPOOL_TIMES=1` (or
+  applies to the whole hash list. `page` starts at 0. Sorting covers all loaded
+  matching pending transactions, then each page slices 250 results and applies
+  `limit`. Up to 2,000 matching hashes are loaded for sorting; check `warning`
+  when the pool is larger. Use the default limit of 250 to traverse all
+  `pages`. The pool can change between requests. `matched_hashes`,
+  `loaded_hashes`, `fetched_txs` and `returned_txs` count all matches, matches
+  loaded for sorting, fetched transaction records and pending results after the
+  limit, respectively. Missing receive times are `null`; when an unrestricted
+  RPC endpoint is configured it is used for pool lookups so receive times are
+  available. With `MONERO_PRISM_HIDE_MEMPOOL_TIMES=1` (or
   public mode), receive-time fields and the pool `oldest` field are omitted and
   `sort=time` returns `400`. Check `warning` for incomplete results.
 - `GET /api/v1/search/{query}` accepts heights, hashes, UTC dates and UTC

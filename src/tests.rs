@@ -446,33 +446,69 @@ async fn fees_and_emission_require_complete_data() {
 }
 
 #[tokio::test]
-async fn mempool_filters_all_hashes_before_loading_and_excludes_mined_transactions() {
-    let daemon = serve(Router::new()
-        .route("/get_transaction_pool_stats",post(|| async {Json(json!({"status":"OK","pool_stats":{"txs_total":252}}))}))
-        .route("/get_transaction_pool_hashes",post(|| async {
-            let mut hashes: Vec<_> = (0..250).map(|i|format!("{i:064x}")).collect();
-            hashes.extend(["a".repeat(64),format!("ab{}", "0".repeat(62))]);
-            Json(json!({"status":"OK","tx_hashes":hashes}))
-        }))
-        .route("/get_transactions",post(|Json(body): Json<Value>| async move {
-            let hashes = body["txs_hashes"].as_array().unwrap();
-            assert_eq!(hashes.len(),2);
-            Json(json!({"status":"OK","txs":[
-                {"tx_hash":hashes[0],"in_pool":true,"received_timestamp":0,"pruned_as_hex":include_str!("../tests/fixtures/pruned.hex").trim()},
-                {"tx_hash":hashes[1],"in_pool":false}
-            ]}))
-        }))).await;
+async fn mempool_filters_hashes_before_loading_and_excludes_mined_transactions() {
+    let fixture = include_str!("../tests/fixtures/pruned.hex").trim();
+    let mined = format!("ab{}", "0".repeat(62));
+    let mined_for_route = mined.clone();
+    let daemon = serve(
+        Router::new()
+            .route(
+                "/get_transaction_pool_stats",
+                post(|| async { Json(json!({"status":"OK","pool_stats":{"txs_total":252}})) }),
+            )
+            .route(
+                "/get_transaction_pool_hashes",
+                post(|| async {
+                    let mut hashes: Vec<_> = (0..250).map(|i| format!("{i:064x}")).collect();
+                    hashes.extend(["a".repeat(64), format!("ab{}", "0".repeat(62))]);
+                    Json(json!({"status":"OK","tx_hashes":hashes}))
+                }),
+            )
+            .route(
+                "/get_transactions",
+                post(move |Json(body): Json<Value>| {
+                    let mined = mined_for_route.clone();
+                    async move {
+                        let hashes = body["txs_hashes"].as_array().unwrap();
+                        assert!(hashes.len() <= 50);
+                        let txs: Vec<_> = hashes
+                            .iter()
+                            .map(|hash| {
+                                let hash = hash.as_str().unwrap();
+                                json!({
+                                    "tx_hash": hash,
+                                    "in_pool": hash != mined,
+                                    "received_timestamp": 0,
+                                    "pruned_as_hex": fixture
+                                })
+                            })
+                            .collect();
+                        Json(json!({"status":"OK","txs":txs}))
+                    }
+                }),
+            ),
+    )
+    .await;
     let app = state(daemon, false);
     let later = chain::mempool_view(&app, "fee", "desc", "", 1)
         .await
         .unwrap();
+    assert_eq!(later.fetched_txs, 252);
+    assert_eq!(later.loaded_hashes, 252);
+    assert!(later.truncated);
+    assert_eq!(later.txs.len(), 1);
     assert_eq!(later.txs[0].hash, "a".repeat(64));
     let view = chain::mempool_view(&app, "time", "desc", "A", 0)
         .await
         .unwrap();
     assert_eq!(
-        (view.total_hashes, view.matched_hashes, view.txs.len()),
-        (252, 2, 1)
+        (
+            view.total_hashes,
+            view.matched_hashes,
+            view.loaded_hashes,
+            view.txs.len()
+        ),
+        (252, 2, 2, 1)
     );
     assert_eq!(view.fetched_txs, 2);
     assert!(!view.truncated && !view.received_time_available);
@@ -502,6 +538,142 @@ async fn mempool_filters_all_hashes_before_loading_and_excludes_mined_transactio
     assert!(light.contains("data-theme=\"light\""));
     assert!(light.contains("live=1&amp;theme=light\""));
     assert!(!light.contains("theme=light&amp;theme=light"));
+}
+
+#[tokio::test]
+async fn mempool_sorts_all_loaded_transactions_before_paginating() {
+    let fixture = include_str!("../tests/fixtures/pruned.hex").trim();
+    let daemon = serve(
+        Router::new()
+            .route(
+                "/get_transaction_pool_stats",
+                post(|| async { Json(json!({"status":"OK","pool_stats":{"txs_total":252}})) }),
+            )
+            .route(
+                "/get_transaction_pool_hashes",
+                post(|| async {
+                    let hashes: Vec<_> = (0..252).map(|i| format!("{i:064x}")).collect();
+                    Json(json!({"status":"OK","tx_hashes":hashes}))
+                }),
+            )
+            .route(
+                "/get_transactions",
+                post(move |Json(body): Json<Value>| async move {
+                    let txs: Vec<_> = body["txs_hashes"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|hash| {
+                            let hash = hash.as_str().unwrap();
+                            let index = u64::from_str_radix(hash, 16).unwrap();
+                            json!({
+                                "tx_hash": hash,
+                                "in_pool": true,
+                                "received_timestamp": 1_700_000_000u64 + index,
+                                "pruned_as_hex": fixture
+                            })
+                        })
+                        .collect();
+                    Json(json!({"status":"OK","txs":txs}))
+                }),
+            ),
+    )
+    .await;
+    let app = state(daemon, false);
+    let first = chain::mempool_view(&app, "time", "desc", "", 0)
+        .await
+        .unwrap();
+    assert_eq!(first.loaded_hashes, 252);
+    assert_eq!(first.txs.len(), 250);
+    assert_eq!(first.txs[0].hash, format!("{:064x}", 251));
+    assert_eq!(first.txs[1].hash, format!("{:064x}", 250));
+    assert!(first.received_time_available);
+    let second = chain::mempool_view(&app, "time", "desc", "", 1)
+        .await
+        .unwrap();
+    assert_eq!(second.txs.len(), 2);
+    assert_eq!(second.txs[0].hash, format!("{:064x}", 1));
+    assert_eq!(second.txs[1].hash, format!("{:064x}", 0));
+
+    let base = serve(build_router(app)).await;
+    let client = rpc::http_client_builder().build().unwrap();
+    let html = client
+        .get(format!("{base}/mempool?sort=time&order=desc"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(html.contains("sorted globally"));
+    assert!(!html.contains("sorted within each group"));
+    assert!(html.contains("Seen"));
+    assert!(html.contains(&format!("/tx/{:064x}", 251)));
+}
+
+#[tokio::test]
+async fn mempool_uses_unrestricted_endpoint_for_pool_timestamps() {
+    let fixture = include_str!("../tests/fixtures/pruned.hex").trim();
+    let restricted_calls = Arc::new(AtomicUsize::new(0));
+    let restricted_for_route = restricted_calls.clone();
+    let restricted = serve(Router::new()
+        .route("/get_transaction_pool_stats",post(|| async {
+            Json(json!({"status":"OK","pool_stats":{"txs_total":1,"oldest":1_700_000_000u64}}))
+        }))
+        .route("/get_transaction_pool_hashes",post(|| async {
+            Json(json!({"status":"OK","tx_hashes":["b".repeat(64)]}))
+        }))
+        .route("/get_transactions",post(move |Json(body): Json<Value>| {
+            let calls = restricted_for_route.clone();
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                let hash = body["txs_hashes"][0].clone();
+                Json(json!({"status":"OK","txs":[{
+                    "tx_hash":hash,"in_pool":true,"received_timestamp":0,
+                    "pruned_as_hex":fixture
+                }]}))
+            }
+        }))).await;
+    let extra_calls = Arc::new(AtomicUsize::new(0));
+    let extra_for_route = extra_calls.clone();
+    let extra = serve(
+        Router::new()
+            .route(
+                "/json_rpc",
+                post(|Json(body): Json<Value>| async move {
+                    assert_eq!(body["method"], "get_info");
+                    Json(json!({"result":{"status":"OK","height":10,"restricted":false}}))
+                }),
+            )
+            .route(
+                "/get_transactions",
+                post(move |Json(body): Json<Value>| {
+                    let calls = extra_for_route.clone();
+                    async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        let hash = body["txs_hashes"][0].clone();
+                        Json(json!({"status":"OK","txs":[{
+                            "tx_hash":hash,"in_pool":true,"received_timestamp":1_700_000_000u64,
+                            "pruned_as_hex":fixture
+                        }]}))
+                    }
+                }),
+            ),
+    )
+    .await;
+    let mut cfg = test_config(restricted, false);
+    cfg.unrestricted = Some(config::EndpointConfig { url: extra });
+    let app = AppState::new(cfg).unwrap();
+    let view = chain::mempool_view(&app, "time", "desc", "", 0)
+        .await
+        .unwrap();
+    assert!(view.received_time_available);
+    assert_eq!(view.txs[0].received_timestamp, Some(1_700_000_000));
+    assert_eq!(restricted_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(extra_calls.load(Ordering::SeqCst), 1);
+    let page = design::mempool_page(&view, None, false, false);
+    assert!(page.body.contains("Seen"));
+    assert!(page.body.contains("sort=time"));
 }
 
 #[test]

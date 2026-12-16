@@ -210,6 +210,7 @@ pub struct MempoolTxView {
 pub struct MempoolView {
     pub page: usize,
     pub matched_hashes: usize,
+    pub loaded_hashes: usize,
     pub stats: PoolStats,
     pub total_hashes: usize,
     pub fetched_txs: usize,

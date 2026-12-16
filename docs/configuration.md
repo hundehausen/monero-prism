@@ -42,7 +42,8 @@ verified against compiled-in Mozilla roots (`webpki-roots`).
   version show as hidden, and alt blocks shows an explanation.
 - **Restricted + unrestricted**: restricted is used for ordinary browsing; the
   unrestricted endpoint serves only what restricted cannot (`/altblocks`, peer
-  counts, node version and `get_coinbase_tx_sum` for up to 25 recent blocks).
+  counts, node version, `get_coinbase_tx_sum` for up to 25 recent blocks and
+  mempool transaction receive times).
 - **Single URL**: used as the primary endpoint. An unrestricted URL alone works
   fine; a restricted one gives degraded network/altblock pages.
 - **Pruned node**: if transaction data is unavailable the tx page says so and

@@ -105,9 +105,9 @@ pub fn document(hide_times: bool) -> Value {
         ),
         (
             "mempool",
-            "Sort a group of 250 matching hashes",
+            "Sort all loaded matching pending transactions",
             "page q sort order limit",
-            "page pages stats txs matched_hashes truncated",
+            "page pages stats txs matched_hashes loaded_hashes truncated",
         ),
         (
             "search/{query}",
@@ -167,6 +167,7 @@ pub fn document(hide_times: bool) -> Value {
                 | "tx_count"
                 | "next_offset"
                 | "matched_hashes"
+                | "loaded_hashes"
                 | "recent_blocks" => "integer",
                 "private_search" | "csv" | "tools" | "mempool_times" | "tail_active"
                 | "available" | "in_pool" | "double_spend_seen" | "truncated" => "boolean",

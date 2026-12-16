@@ -18,6 +18,7 @@ use std::time::Duration;
 
 pub const BLOCKS_PER_PAGE: u64 = 25;
 pub const MAX_MEMPOOL_TXS: usize = 250;
+pub const MAX_MEMPOOL_FETCH: usize = 2000;
 pub const MAX_ALTBLOCKS: usize = 50;
 
 pub fn top_height(info: &GetInfo) -> u64 {
@@ -453,21 +454,17 @@ pub fn map_rpc_message(e: &RpcError) -> String {
 
 pub struct MempoolBase {
     pub matched_hashes: usize,
+    pub loaded_hashes: usize,
     pub fetched_txs: usize,
     pub stats: PoolStats,
     pub total_hashes: usize,
-    pub truncated: bool,
     pub txs: Vec<MempoolTxView>,
     pub received_time_available: bool,
     pub warning: Option<String>,
 }
 
-pub async fn mempool_base(
-    state: &AppState,
-    filter: &str,
-    page: usize,
-) -> Result<Arc<MempoolBase>, RpcError> {
-    let cacheable = filter.is_empty() && page == 0;
+pub async fn mempool_base(state: &AppState, filter: &str) -> Result<Arc<MempoolBase>, RpcError> {
+    let cacheable = filter.is_empty();
     if cacheable && let Some(v) = state.cache.get::<MempoolBase>(&CacheKey::MempoolBase) {
         return Ok(v);
     }
@@ -487,6 +484,7 @@ pub async fn mempool_base(
     let (stats_res, hashes_res) =
         tokio::join!(state.rpc.get_pool_stats(), state.rpc.get_pool_hashes());
     let stats = stats_res?;
+    let mut transient = hashes_res.is_err();
     let mut warning = hashes_res
         .as_ref()
         .err()
@@ -494,25 +492,30 @@ pub async fn mempool_base(
     let hashes = hashes_res.unwrap_or_default();
     let hide_mempool_times = state.cfg.hide_mempool_times;
     let total_hashes = hashes.len();
-    let offset = page.saturating_mul(MAX_MEMPOOL_TXS);
     let mut selected = Vec::new();
     let mut matched_hashes = 0;
     for hash in hashes.iter().filter(|h| h.starts_with(filter)) {
-        if matched_hashes >= offset && selected.len() < MAX_MEMPOOL_TXS {
+        if selected.len() < MAX_MEMPOOL_FETCH {
             selected.push(hash.clone());
         }
         matched_hashes += 1;
     }
-    if page > 0 && selected.is_empty() {
-        return Err(RpcError::NotFound);
+    let loaded_hashes = selected.len();
+    if matched_hashes > loaded_hashes {
+        let note = format!(
+            "Only the first {loaded_hashes} of {matched_hashes} matching transactions were loaded for sorting. Filter by hash prefix to narrow the results."
+        );
+        warning = Some(match warning {
+            Some(existing) => format!("{existing} {note}"),
+            None => note,
+        });
     }
-    let truncated = matched_hashes > MAX_MEMPOOL_TXS;
     let now = now_unix();
     let mut txs: Vec<MempoolTxView> = vec![];
     let mut received_time_available = false;
     let mut fetched_txs = 0;
 
-    match state.rpc.get_txs(&selected).await {
+    match state.rpc.get_pool_txs(&selected).await {
         Ok(rpc_txs) => {
             fetched_txs = rpc_txs.len();
             for rpc_tx in rpc_txs {
@@ -566,6 +569,7 @@ pub async fn mempool_base(
             }
         }
         Err(e) => {
+            transient = true;
             warning = Some(format!(
                 "Transaction details could not be loaded: {}",
                 map_rpc_message(&e)
@@ -573,12 +577,14 @@ pub async fn mempool_base(
         }
     }
 
-    if warning.is_none()
-        && (txs.len() < selected.len() || (total_hashes == 0 && stats.txs_total > 0))
-    {
-        warning = Some(
-            "The mempool changed or some transactions were unavailable. Refresh to retry.".into(),
-        );
+    if txs.len() < selected.len() || (total_hashes == 0 && stats.txs_total > 0) {
+        transient = true;
+        if warning.is_none() {
+            warning = Some(
+                "The mempool changed or some transactions were unavailable. Refresh to retry."
+                    .into(),
+            );
+        }
     }
     let mut stats_out = (*stats).clone();
     if hide_mempool_times {
@@ -586,21 +592,21 @@ pub async fn mempool_base(
     }
     let base = Arc::new(MempoolBase {
         matched_hashes,
+        loaded_hashes,
         fetched_txs,
         stats: stats_out,
         total_hashes,
-        truncated,
         txs,
         received_time_available,
         warning,
     });
-    if !cacheable || base.warning.is_some() {
+    if !cacheable || transient {
         return Ok(base);
     }
     state.cache.insert(
         CacheKey::MempoolBase,
         base.clone(),
-        base.txs.len() * 320 + 1024,
+        base.txs.len() * 512 + 1024,
         Duration::from_secs(5),
     );
     Ok(base)
@@ -614,7 +620,7 @@ pub async fn mempool_view(
     page: usize,
 ) -> Result<MempoolView, RpcError> {
     let filter_norm = filter.trim().to_ascii_lowercase();
-    let base = mempool_base(state, &filter_norm, page).await?;
+    let base = mempool_base(state, &filter_norm).await?;
     let sort_norm = match sort {
         "time" if !state.cfg.hide_mempool_times => "time",
         "fee" | "fee_rate" | "size" => sort,
@@ -624,6 +630,10 @@ pub async fn mempool_view(
         "asc" | "desc" => order,
         _ => "desc",
     };
+    let offset = page.saturating_mul(MAX_MEMPOOL_TXS);
+    if page > 0 && offset >= base.loaded_hashes {
+        return Err(RpcError::NotFound);
+    }
     let mut txs = base.txs.clone();
 
     txs.sort_by(|a, b| {
@@ -650,14 +660,16 @@ pub async fn mempool_view(
         };
         cmp.then_with(|| a.hash.cmp(&b.hash))
     });
+    let txs = txs.into_iter().skip(offset).take(MAX_MEMPOOL_TXS).collect();
 
     Ok(MempoolView {
         page,
         matched_hashes: base.matched_hashes,
+        loaded_hashes: base.loaded_hashes,
         stats: base.stats.clone(),
         total_hashes: base.total_hashes,
         fetched_txs: base.fetched_txs,
-        truncated: base.truncated,
+        truncated: base.loaded_hashes > MAX_MEMPOOL_TXS,
         sort: sort_norm.to_string(),
         order: order_norm.to_string(),
         filter: filter_norm,

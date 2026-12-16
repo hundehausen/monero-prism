@@ -35,7 +35,7 @@ pub fn mempool_page(
         } else {
             " ↕"
         };
-        let href = pool_url(col, next_order, live, mp.page);
+        let href = pool_url(col, next_order, live, 0);
         html! {
             a class=(if active { "sort-active" } else { "" }) href=(href) { (label) (arrow) }
         }
@@ -56,9 +56,9 @@ pub fn mempool_page(
             (stat("Oldest", &if mp.stats.oldest > 0 { crate::format::format_age(mp.stats.oldest, crate::format::now_unix()) } else { "—".into() }, None))
         }
         @if mp.truncated {
-            @let pages = mp.matched_hashes.div_ceil(crate::chain::MAX_MEMPOOL_TXS);
+            @let pages = mp.loaded_hashes.div_ceil(crate::chain::MAX_MEMPOOL_TXS);
             nav class="panel-head" aria-label="Mempool pages" {
-                span class="small muted" { "Page " (mp.page + 1) " of " (pages) " · " (mp.matched_hashes) " matches · sorted within each group of 250" }
+                span class="small muted" { "Page " (mp.page + 1) " of " (pages) " · " (mp.matched_hashes) " matches · sorted globally" }
                 div class="actions" {
                     @if mp.page > 0 {
                         a class="btn btn-ghost" href=(pool_url(&mp.sort, &mp.order, live, mp.page-1)) { "← Previous" }

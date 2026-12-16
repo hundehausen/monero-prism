@@ -516,9 +516,10 @@ pub async fn mempool(
     Ok(json_ok(json!({
         "stats": stats,
         "page": page,
-        "pages": view.matched_hashes.div_ceil(chain::MAX_MEMPOOL_TXS),
+        "pages": view.loaded_hashes.div_ceil(chain::MAX_MEMPOOL_TXS),
         "total_hashes": view.total_hashes,
         "matched_hashes": view.matched_hashes,
+        "loaded_hashes": view.loaded_hashes,
         "fetched_txs": view.fetched_txs,
         "returned_txs": txs.len(),
         "truncated": view.truncated,

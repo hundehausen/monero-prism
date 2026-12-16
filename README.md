@@ -51,8 +51,10 @@ node details and disables all tools by default. See [configuration](docs/configu
   explicit height or time locks. Opening payment verification pauses refresh.
 - **Fee calculator**: `/fees?weight=1500` compares the node's priority rates,
   rounded up to its fee increment. Select a transaction's fee to use its weight.
-- **Mempool**: filter by hash prefix, then sort each page of up to 250
-  transactions. Opt into auto-refresh at `/?live=1` or `/mempool?live=1`.
+- **Mempool**: filter by hash prefix, then sort all matching pending
+  transactions and browse 250 per page. With an unrestricted RPC endpoint,
+  receive times restore the Seen column and time sorting. Opt into
+  auto-refresh at `/?live=1` or `/mempool?live=1`.
 - **Network charts**: hashrate, difficulty, tx count, size, weight, reward and block time
   distribution over 25, 100 or 720 blocks, rendered as inline SVG. Use
   `/charts?blocks=100&end=2000000` for a window ending at a specific height.

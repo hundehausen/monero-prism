@@ -877,6 +877,29 @@ impl Rpc {
     }
 
     pub async fn get_txs(&self, hashes: &[String]) -> Result<Vec<Arc<TxRpc>>, RpcError> {
+        self.get_txs_inner(hashes, false).await
+    }
+
+    /// Mempool transaction lookups prefer the unrestricted endpoint when one
+    /// is configured because restricted RPC omits receive timestamps.
+    pub async fn get_pool_txs(&self, hashes: &[String]) -> Result<Vec<Arc<TxRpc>>, RpcError> {
+        self.get_txs_inner(hashes, true).await
+    }
+
+    async fn pool_tx_endpoint(&self) -> Option<EndpointConfig> {
+        let ep = self.extra_endpoint()?;
+        if ep.url == self.primary.url {
+            return None;
+        }
+        self.get_info_extra().await?;
+        Some(ep)
+    }
+
+    async fn get_txs_inner(
+        &self,
+        hashes: &[String],
+        pool: bool,
+    ) -> Result<Vec<Arc<TxRpc>>, RpcError> {
         if hashes.is_empty() {
             return Ok(vec![]);
         }
@@ -897,14 +920,34 @@ impl Rpc {
             }
         }
 
+        let mut pool_endpoint = if pool {
+            self.pool_tx_endpoint().await
+        } else {
+            None
+        };
         for chunk in missing.chunks(TX_CHUNK) {
             let generation = self.cache.generation();
-            let result: GetTransactionsResult = self
-                .primary_request(
-                    "/get_transactions",
-                    json!({ "txs_hashes": chunk, "decode_as_json": false }),
+            let body = json!({ "txs_hashes": chunk, "decode_as_json": false });
+            let extra_result = if let Some(ep) = &pool_endpoint {
+                match tokio::time::timeout(
+                    Duration::from_secs(5),
+                    self.call_http::<GetTransactionsResult>(ep, "/get_transactions", body.clone()),
                 )
-                .await?;
+                .await
+                {
+                    Ok(Ok(result)) => Some(result),
+                    _ => {
+                        pool_endpoint = None;
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let result: GetTransactionsResult = match extra_result {
+                Some(result) => result,
+                None => self.primary_request("/get_transactions", body).await?,
+            };
             for mut tx in result.txs {
                 tx.received_timestamp = tx.received_timestamp.filter(|t| *t > 0);
                 if tx.as_hex.is_empty() && !tx.prunable_as_hex.is_empty() {
