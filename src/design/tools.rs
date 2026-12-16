@@ -248,9 +248,9 @@ pub fn decode_result_page(result: &DecodeResult, network: Option<Node>) -> HtmlP
                 dt { "Transaction" }
                 dd class="mono break" { a href=(theme::link(format!("/tx/{}", result.tx_hash))) { (result.tx_hash) } }
                 dt { "Address" }
-                dd class="mono break" { (result.address) }
+                dd class="mono break" title="Click to select" { (result.address) }
                 dt { "Transaction public key" }
-                dd class="mono break" { @if let Some(k) = &result.tx_pubkey { (k) } @else { "—" } }
+                dd class="mono break" title="Click to select" { @if let Some(k) = &result.tx_pubkey { (k) } @else { "—" } }
             }
         }
         section class="panel" {
@@ -269,7 +269,7 @@ pub fn decode_result_page(result: &DecodeResult, network: Option<Node>) -> HtmlP
                         @for out in &result.outputs {
                             tr class=(if out.matched { "row-match" } else { "" }) {
                                 td data-label="Output" class="num muted" { (out.index) }
-                                td data-label="One-time public key" class="mono break wide" { (out.public_key) }
+                                td data-label="One-time public key" class="mono break wide" title="Click to select" { (out.public_key) }
                                 td data-label="Owned" {
                                     @if out.matched {
                                         span class="tag ok" { "yes" }
@@ -330,7 +330,7 @@ pub fn prove_result_page(result: &ProveResult, network: Option<Node>) -> HtmlPag
                 dt { "Transaction" }
                 dd class="mono break" { a href=(theme::link(format!("/tx/{}", result.tx_hash))) { (result.tx_hash) } }
                 dt { "Recipient" }
-                dd class="mono break" { (result.address) }
+                dd class="mono break" title="Click to select" { (result.address) }
                 dt { "Block height" }
                 dd {
                     @if let Some(h) = result.block_height {
@@ -361,7 +361,7 @@ pub fn prove_result_page(result: &ProveResult, network: Option<Node>) -> HtmlPag
                             @for out in &result.outputs {
                                 tr {
                                     td data-label="Output" class="num muted" { (out.index) }
-                                    td data-label="One-time public key" class="mono break wide" { (out.public_key) }
+                                    td data-label="One-time public key" class="mono break wide" title="Click to select" { (out.public_key) }
                                     td data-label="Amount" class="num nowrap" { (out.amount_xmr) " XMR" }
                                 }
                             }
@@ -379,7 +379,7 @@ pub fn raw_tx_result_page(tx: &TxDetail, network: Option<Node>) -> HtmlPage {
         div class="page-head" {
             div {
                 p class="eyebrow" { "Local decode · not checked against the chain" }
-                h1 class="hash-title mono break" { (tx.hash) }
+                h1 class="hash-title mono break" title="Click to select" { (tx.hash) }
             }
             div class="actions" {
                 a class="btn btn-ghost" href=(theme::link("/tools")) { "← Tools" }

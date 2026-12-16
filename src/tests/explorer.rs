@@ -86,7 +86,15 @@ async fn theme_survives_navigation_forms_and_post_search_without_cookies() {
     assert!(page.contains("href=\"?weight=2200\">Auto"));
     assert!(page.contains("name=\"theme\" value=\"light\""));
     assert!(page.contains("href=\"/charts?theme=light\""));
-    assert!(page.contains("placeholder=\"TXID"));
+    assert!(page.contains("placeholder=\"TXID, height, hash or date\""));
+    assert!(page.contains(
+        "title=\"Search by transaction ID (TXID), block height, block hash or UTC date (YYYY-MM-DD)\""
+    ));
+    assert!(!page.contains("TXID / block height"));
+    assert!(page.contains(
+        "class=\"nav-link active\" aria-current=\"page\" href=\"/fees?theme=light\">Fees</a>"
+    ));
+    assert_eq!(page.matches("aria-current=\"page\"").count(), 1);
     assert!(page.contains("class=\"search\" method=\"post\" action=\"/search?theme=light\""));
     assert!(!page.contains("Private search"));
 
@@ -105,6 +113,10 @@ async fn theme_survives_navigation_forms_and_post_search_without_cookies() {
     let page = result.text().await.unwrap();
     assert!(page.contains("data-theme=\"light\""));
     assert!(page.contains("Next transaction") && page.contains("Permalink"));
+    assert!(page.contains(&format!(
+        "<h1 class=\"hash-title mono break\" title=\"Click to select\">{hash}</h1>"
+    )));
+    assert!(page.contains("aria-current=\"page\" href=\"/?theme=light\">Blocks</a>"));
     assert!(page.contains(&format!("href=\"/tx/{hash}?live=1&amp;theme=light\"")));
     assert!(page.contains("action=\"/tools/prove-payment?theme=light\""));
 

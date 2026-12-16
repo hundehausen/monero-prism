@@ -150,23 +150,23 @@ fn layout_with_search(
                             }
                         }
                         nav class="nav" aria-label="Primary" {
-                            a class=(nav_class(active == "home")) href=(theme::link("/")) { "Blocks" }
-                            a class=(nav_class(active == "mempool")) href=(theme::link("/mempool")) { "Mempool" }
-                            a class=(nav_class(active == "charts")) href=(theme::link("/charts")) { "Charts" }
-                            a class=(nav_class(active == "stats")) href=(theme::link("/stats")) { "Network" }
-                            a class=(nav_class(active == "fees")) href=(theme::link("/fees")) { "Fees" }
+                            a class=(nav_class(active == "home")) aria-current=[(active == "home").then_some("page")] href=(theme::link("/")) { "Blocks" }
+                            a class=(nav_class(active == "mempool")) aria-current=[(active == "mempool").then_some("page")] href=(theme::link("/mempool")) { "Mempool" }
+                            a class=(nav_class(active == "charts")) aria-current=[(active == "charts").then_some("page")] href=(theme::link("/charts")) { "Charts" }
+                            a class=(nav_class(active == "stats")) aria-current=[(active == "stats").then_some("page")] href=(theme::link("/stats")) { "Network" }
+                            a class=(nav_class(active == "fees")) aria-current=[(active == "fees").then_some("page")] href=(theme::link("/fees")) { "Fees" }
                             @if network.as_ref().is_some_and(|n| n.extra) {
-                                a class=(nav_class(active == "altblocks")) href=(theme::link("/altblocks")) { "Alt blocks" }
+                                a class=(nav_class(active == "altblocks")) aria-current=[(active == "altblocks").then_some("page")] href=(theme::link("/altblocks")) { "Alt blocks" }
                             }
                             @if tools_enabled {
-                                a class=(nav_class(active == "tools")) href=(theme::link("/tools")) { "Tools" }
+                                a class=(nav_class(active == "tools")) aria-current=[(active == "tools").then_some("page")] href=(theme::link("/tools")) { "Tools" }
                             }
-                            a class=(nav_class(active == "api")) href=(theme::link("/api")) { "API" }
+                            a class=(nav_class(active == "api")) aria-current=[(active == "api").then_some("page")] href=(theme::link("/api")) { "API" }
                         }
                     }
                     div class="search-row" {
                         form class="search" method="post" action=(theme::link("/search")) role="search" {
-                            input type="search" name="q" value=[search] placeholder="TXID / block height / block hash / UTC date (YYYY-MM-DD)" autocomplete="off" spellcheck="false" required aria-label="Search by transaction ID (TXID), block height, block hash or UTC date";
+                            input type="search" name="q" value=[search] placeholder="TXID, height, hash or date" title="Search by transaction ID (TXID), block height, block hash or UTC date (YYYY-MM-DD)" autocomplete="off" spellcheck="false" required aria-label="Search by transaction ID (TXID), block height, block hash or UTC date";
                             button type="submit" { "Search" }
                         }
                     }
@@ -344,7 +344,7 @@ pub fn recovery_page(recovery: Recovery<'_>) -> HtmlPage {
             p class="lede" { (recovery.message) }
             @if let Some(query) = recovery.search {
                 form class="search recovery-search" method="post" action=(theme::link("/search")) role="search" {
-                    input type="search" name="q" value=(query) placeholder="TXID / block height / block hash / UTC date (YYYY-MM-DD)" autocomplete="off" spellcheck="false" required aria-label="Search again";
+                    input type="search" name="q" value=(query) placeholder="TXID, height, hash or date" title="Search by transaction ID (TXID), block height, block hash or UTC date (YYYY-MM-DD)" autocomplete="off" spellcheck="false" required aria-label="Search again";
                     button type="submit" { "Search again" }
                 }
             }

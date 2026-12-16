@@ -64,10 +64,10 @@ pub(super) fn tx_detail_body(tx: &TxDetail, tools_enabled: bool, on_chain_page: 
                     dt { "RingCT" } dd { (t) @if let Some(code) = tx.rct_type_code { " (" (code) ")" } }
                 }
                 dt { "Transaction public key" }
-                dd class="mono break" { @if let Some(k) = &tx.tx_pubkey { (k) } @else { "—" } }
+                dd class="mono break" title="Click to select" { @if let Some(k) = &tx.tx_pubkey { (k) } @else { "—" } }
                 @if !tx.additional_pubkeys.is_empty() {
                     dt { "Additional public keys" }
-                    dd class="mono break" {
+                    dd class="mono break" title="Click to select" {
                         @for (i, k) in tx.additional_pubkeys.iter().enumerate() {
                             @if i > 0 { br; }
                             (k)
@@ -76,15 +76,15 @@ pub(super) fn tx_detail_body(tx: &TxDetail, tools_enabled: bool, on_chain_page: 
                 }
                 @if let Some(pid) = &tx.payment_id {
                     dt { "Payment ID" }
-                    dd class="mono break" { (pid) }
+                    dd class="mono break" title="Click to select" { (pid) }
                 }
                 @if let Some(pid) = &tx.encrypted_payment_id {
                     dt { "Encrypted payment ID" }
-                    dd class="mono break" { (pid) " (ciphertext)" }
+                    dd class="mono break" title="Click to select" { (pid) " (ciphertext)" }
                 }
                 @if tx.extra_fields.is_empty() {
                     dt { "Extra field" }
-                    dd class="mono break" { @if tx.extra_hex.is_empty() { "—" } @else { (tx.extra_hex) } }
+                    dd class="mono break" title="Click to select" { @if tx.extra_hex.is_empty() { "—" } @else { (tx.extra_hex) } }
                 } @else {
                     dt { "Extra fields" }
                     dd {
@@ -94,7 +94,7 @@ pub(super) fn tx_detail_body(tx: &TxDetail, tools_enabled: bool, on_chain_page: 
                                     @for f in &tx.extra_fields {
                                         tr {
                                             td class="muted nowrap" { (f.kind) }
-                                            td class="mono break" { (f.value) }
+                                            td class="mono break" title="Click to select" { (f.value) }
                                         }
                                     }
                                 }
@@ -109,7 +109,7 @@ pub(super) fn tx_detail_body(tx: &TxDetail, tools_enabled: bool, on_chain_page: 
             details class="panel" {
                 summary { "Raw transaction hex" }
                 a href=(format!("/tx/{}/raw", tx.hash)) { "Open as plain text" }
-                @if let Some(raw) = &tx.raw_hex { pre class="mono break" { (raw) } }
+                @if let Some(raw) = &tx.raw_hex { pre class="mono break" title="Click to select" { (raw) } }
             }
         }
         section class="panel" {
@@ -137,7 +137,7 @@ pub(super) fn tx_detail_body(tx: &TxDetail, tools_enabled: bool, on_chain_page: 
                     } @else {
                         dl class="kv" {
                             dt { "Key image" }
-                            dd class="mono break" { @if let Some(ki) = &input.key_image { (ki) } @else { "—" } }
+                            dd class="mono break" title="Click to select" { @if let Some(ki) = &input.key_image { (ki) } @else { "—" } }
                             dt { "Ring size" }
                             dd { (input.ring_indices.len()) }
                             dt { "Amount" }
@@ -156,7 +156,7 @@ pub(super) fn tx_detail_body(tx: &TxDetail, tools_enabled: bool, on_chain_page: 
                                     "Ring member details are unavailable on this node. "
                                 }
                                 "Global indices: "
-                                span class="mono break" { (join_u64(&input.ring_indices)) }
+                                span class="mono break" title="Click to select" { (join_u64(&input.ring_indices)) }
                             }
                         } @else {
                             details {
@@ -206,7 +206,7 @@ pub(super) fn tx_detail_body(tx: &TxDetail, tools_enabled: bool, on_chain_page: 
                                                 td data-label="Transaction" class="mono wide" title=[m.txid.as_deref()] {
                                                     @if let Some(t) = &m.txid { a href=(theme::link(format!("/tx/{t}"))) { (short_hash(t)) } } @else { "—" }
                                                 }
-                                                td data-label="Key" class="mono break wide" title=[m.key.as_deref()] {
+                                                td data-label="Key" class="mono break wide" title=(match &m.key { Some(k) => format!("{k} · Click to select"), None => "Click to select".to_string() }) {
                                                     @if let Some(k) = &m.key { (k) } @else { "—" }
                                                 }
                                                 td data-label="Unlocked" class="num" {
@@ -245,7 +245,7 @@ pub(super) fn tx_detail_body(tx: &TxDetail, tools_enabled: bool, on_chain_page: 
                             @for out in &tx.outputs {
                                 tr {
                                     td data-label="Output" class="num muted" { (out.index) }
-                                    td data-label="One-time public key" class="mono break wide" { (out.public_key) }
+                                    td data-label="One-time public key" class="mono break wide" title="Click to select" { (out.public_key) }
                                     td data-label="View tag" class="mono" { @if let Some(vt) = out.view_tag { (format!("{vt:02x}")) } @else { "—" } }
                                     td data-label="Amount" class="num nowrap" {
                                         @if let Some(a) = &out.amount_xmr { (a) " XMR" } @else { span class="muted" { "encrypted" } }
@@ -326,7 +326,7 @@ pub fn tx_page(
                     "Transaction "
                     @if tx.double_spend_seen { span class="badge badge-warn" { "double spend seen" } }
                 }
-                h1 class="hash-title mono break" { (tx.hash) }
+                h1 class="hash-title mono break" title="Click to select" { (tx.hash) }
             }
             div class="actions" {
                 @if private {
@@ -376,6 +376,10 @@ fn raw_transaction_result_shows_ring_lookup_note() {
     let page = crate::design::raw_tx_result_page(&detail, None);
     assert!(page.body.contains("Ring member lookup was not performed."));
     assert!(!page.body.contains("unavailable on this node"));
+    assert!(
+        page.body
+            .contains("class=\"hash-title mono break\" title=\"Click to select\"")
+    );
 }
 
 #[test]

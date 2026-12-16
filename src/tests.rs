@@ -609,6 +609,11 @@ async fn mempool_sorts_all_loaded_transactions_before_paginating() {
     assert!(!html.contains("sorted within each group"));
     assert!(html.contains("Seen"));
     assert!(html.contains(&format!("/tx/{:064x}", 251)));
+    assert!(html.contains("aria-sort=\"descending\""));
+    assert_eq!(html.matches("aria-sort=").count(), 1);
+    assert!(html.contains("aria-label=\"Sort by Seen, ascending\""));
+    assert!(html.contains("aria-label=\"Sort by Fee (XMR), descending\""));
+    assert!(html.contains("aria-current=\"page\" href=\"/mempool\">Mempool</a>"));
 }
 
 #[tokio::test]
@@ -804,6 +809,12 @@ async fn numeric_hash_and_nonempty_alt_block_response() {
         .await
         .unwrap();
     assert!(html.contains(&format!("/block/{hash}/raw")));
+    assert!(html.contains("aria-current=\"page\" href=\"/\">Blocks</a>"));
+    assert!(html.contains("<p class=\"hash-line mono break\" title=\"Click to select\">"));
+    assert!(html.contains("← Previous block"));
+    assert!(html.contains("Next block →"));
+    assert!(!html.contains(">← Prev</a>"));
+    assert!(!html.contains(">Next →</a>"));
     let result = client
         .get(format!("{base}/api/v1/block/{hash}"))
         .send()
@@ -1287,6 +1298,7 @@ async fn search_misses_preserve_query_and_offer_recovery() {
     assert_eq!(status, 400);
     assert!(html.contains("Hash length is incorrect"));
     assert!(html.contains("must be 64 hexadecimal characters (you entered 3)"));
+    assert!(html.contains("placeholder=\"TXID, height, hash or date\""));
     assert!(html.matches("value=\"abc\"").count() >= 2);
     assert!(html.contains("class=\"search recovery-search\""));
     assert!(html.contains("Search accepts:"));

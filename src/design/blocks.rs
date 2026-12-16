@@ -251,14 +251,14 @@ pub fn block_page(
             div {
                 p class="eyebrow" { "Block" }
                 h1 { "#" (commas(h.height as u128)) }
-                p class="hash-line mono break" { (h.hash) }
+                p class="hash-line mono break" title="Click to select" { (h.hash) }
             }
             div class="actions" {
                 @if let Some(prev) = block.prev_height {
-                    a class="btn btn-ghost" href=(theme::link(format!("/block/{prev}"))) { "← Prev" }
+                    a class="btn btn-ghost" href=(theme::link(format!("/block/{prev}"))) { "← Previous block" }
                 }
                 @if let Some(next) = block.next_height {
-                    a class="btn btn-ghost" href=(theme::link(format!("/block/{next}"))) { "Next →" }
+                    a class="btn btn-ghost" href=(theme::link(format!("/block/{next}"))) { "Next block →" }
                 }
                 a class="btn btn-ghost" href=(theme::link(format!("/charts?end={}", h.height))) { "Chart history" }
                 @if private {

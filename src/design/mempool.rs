@@ -23,6 +23,13 @@ pub fn mempool_page(
     let pool_url = |sort: &str, order: &str, auto: bool, page: usize| {
         theme::link(pool_href(sort, order, auto, page))
     };
+    let sort_state = |col: &str| -> Option<&'static str> {
+        (mp.sort == col).then_some(if mp.order == "desc" {
+            "descending"
+        } else {
+            "ascending"
+        })
+    };
     let sort_link = |col: &str, label: &str| -> Html {
         let active = mp.sort == col;
         let next_order = if active && mp.order == "desc" {
@@ -36,8 +43,14 @@ pub fn mempool_page(
             " ↕"
         };
         let href = pool_url(col, next_order, live, 0);
+        let action = if next_order == "desc" {
+            "descending"
+        } else {
+            "ascending"
+        };
+        let aria_label = format!("Sort by {label}, {action}");
         html! {
-            a class=(if active { "sort-active" } else { "" }) href=(href) { (label) (arrow) }
+            a class=(if active { "sort-active" } else { "" }) aria-label=(aria_label) href=(href) { (label) (arrow) }
         }
     };
 
@@ -97,12 +110,12 @@ pub fn mempool_page(
                         thead {
                             tr {
                                 th { "Transaction" }
-                                th class="num" { (sort_link("fee", "Fee (XMR)")) }
-                                th class="num" { (sort_link("fee_rate", "XMR/kB")) }
-                                th class="num" { (sort_link("size", "Size")) }
+                                th class="num" aria-sort=[sort_state("fee")] { (sort_link("fee", "Fee (XMR)")) }
+                                th class="num" aria-sort=[sort_state("fee_rate")] { (sort_link("fee_rate", "XMR/kB")) }
+                                th class="num" aria-sort=[sort_state("size")] { (sort_link("size", "Size")) }
                                 th class="num" { "Ring" }
                                 th class="num" { "In / Out" }
-                                @if mp.received_time_available { th class="num" { (sort_link("time", "Seen")) } }
+                                @if mp.received_time_available { th class="num" aria-sort=[sort_state("time")] { (sort_link("time", "Seen")) } }
                             }
                         }
                         tbody {

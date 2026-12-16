@@ -150,10 +150,10 @@ pub fn address(addr: &monero::Address, node: Option<Node>) -> HtmlPage {
                 dt { "Type" } dd { (crypto::address_type_label(addr.addr_type)) }
                 dt { "Checksum" } dd { "Valid" }
                 @if let monero::util::address::AddressType::Integrated(id) = addr.addr_type {
-                    dt { "Payment ID" } dd class="mono break" { (hex::encode(&id[..])) }
+                    dt { "Payment ID" } dd class="mono break" title="Click to select" { (hex::encode(&id[..])) }
                 }
-                dt { "Public spend key" } dd class="mono break" { (hex::encode(addr.public_spend.as_bytes())) }
-                dt { "Public view key" } dd class="mono break" { (hex::encode(addr.public_view.as_bytes())) }
+                dt { "Public spend key" } dd class="mono break" title="Click to select" { (hex::encode(addr.public_spend.as_bytes())) }
+                dt { "Public view key" } dd class="mono break" title="Click to select" { (hex::encode(addr.public_view.as_bytes())) }
             }
         }))
         a href=(theme::link("/tools")) { "← Tools" }
@@ -165,7 +165,7 @@ pub fn image(image: &str, status: u8, node: Option<Node>) -> HtmlPage {
     let content = html! {
         div class="page-head" { h1 { "Key image status" } }
         (panel(match status { 1 => "Spent on chain", 2 => "Spend pending in the mempool", _ => "No spend reported by this node" },html!{
-            p class="mono break" { (image) }
+            p class="mono break" title="Click to select" { (image) }
             p class="muted small" { "This check cannot establish ownership or prove that an output exists." }
         }))
         a href=(theme::link("/tools")) { "← Tools" }
