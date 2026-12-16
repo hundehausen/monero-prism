@@ -478,9 +478,8 @@ async fn mempool_filters_all_hashes_before_loading_and_excludes_mined_transactio
     assert!(!view.truncated && !view.received_time_available);
     assert!(view.txs[0].age_seconds.is_none() && view.warning.is_some());
     let base = serve(build_router(app)).await;
-    let page = rpc::http_client_builder()
-        .build()
-        .unwrap()
+    let client = rpc::http_client_builder().build().unwrap();
+    let page = client
         .get(format!("{base}/mempool?live=1&q=a&sort=time&order=desc"))
         .send()
         .await
@@ -490,6 +489,19 @@ async fn mempool_filters_all_hashes_before_loading_and_excludes_mined_transactio
     assert!(html.contains("sort=time&amp;order=desc&amp;q=a\""));
     assert!(html.contains("sort=fee&amp;order=desc&amp;q=a&amp;live=1"));
     assert!(html.contains(&format!("<option value=\"{}\"", "a".repeat(64))));
+    let light = client
+        .get(format!(
+            "{base}/mempool?live=1&theme=light&q=a&sort=time&order=desc"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(light.contains("data-theme=\"light\""));
+    assert!(light.contains("live=1&amp;theme=light\""));
+    assert!(!light.contains("theme=light&amp;theme=light"));
 }
 
 #[test]

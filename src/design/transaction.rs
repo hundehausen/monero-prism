@@ -134,7 +134,12 @@ pub(super) fn tx_detail_body(tx: &TxDetail, tools_enabled: bool, on_chain_page: 
                             p class="empty" { "No ring members." }
                         } @else if !tx.ring_lookup_available {
                             p class="notice" {
-                                "Ring member details are unavailable on this node. Global indices: "
+                                @if let Some(note) = &tx.ring_lookup_note {
+                                    (note) " "
+                                } @else {
+                                    "Ring member details are unavailable on this node. "
+                                }
+                                "Global indices: "
                                 span class="mono break" { (join_u64(&input.ring_indices)) }
                             }
                         } @else {
@@ -345,4 +350,14 @@ pub fn tx_page(
         private.then_some(&tx.hash),
     ))
     .with_refresh(interval)
+}
+
+#[test]
+fn raw_transaction_result_shows_ring_lookup_note() {
+    let parsed =
+        crate::crypto::parse_tx_hex(include_str!("../../tests/fixtures/pruned.hex")).unwrap();
+    let detail = crate::crypto::build_tx_detail(&parsed, None, None, 0);
+    let page = crate::design::raw_tx_result_page(&detail, None);
+    assert!(page.body.contains("Ring member lookup was not performed."));
+    assert!(!page.body.contains("unavailable on this node"));
 }

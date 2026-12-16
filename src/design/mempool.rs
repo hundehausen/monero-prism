@@ -7,7 +7,7 @@ pub fn mempool_page(
     live: bool,
 ) -> HtmlPage {
     let interval = live.then_some(10);
-    let pool_url = |sort: &str, order: &str, auto: bool, page: usize| {
+    let pool_href = |sort: &str, order: &str, auto: bool, page: usize| {
         let mut href = format!("/mempool?sort={sort}&order={order}");
         if !mp.filter.is_empty() {
             href.push_str(&format!("&q={}", crate::format::percent_encode(&mp.filter)));
@@ -18,7 +18,10 @@ pub fn mempool_page(
         if page > 0 {
             href.push_str(&format!("&page={page}"));
         }
-        theme::link(href)
+        href
+    };
+    let pool_url = |sort: &str, order: &str, auto: bool, page: usize| {
+        theme::link(pool_href(sort, order, auto, page))
     };
     let sort_link = |col: &str, label: &str| -> Html {
         let active = mp.sort == col;
@@ -44,7 +47,7 @@ pub fn mempool_page(
                 p class="eyebrow" { "Unconfirmed transactions" }
                 h1 { "Mempool" }
             }
-            (refresh_controls(interval, &pool_url(&mp.sort, &mp.order, !live, mp.page)))
+            (refresh_controls(interval, &pool_href(&mp.sort, &mp.order, !live, mp.page)))
         }
         div class="stat-grid" {
             (stat("Transactions", &mp.stats.txs_total.to_string(), Some(&format!("showing {} · {} hashes in pool", mp.txs.len(), mp.total_hashes))))

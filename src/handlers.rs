@@ -453,7 +453,22 @@ pub async fn page_mempool(
         )
         .into_response(),
         Err(RpcError::NotFound) if page > 0 => {
-            Redirect::to(&theme::link("/mempool")).into_response()
+            let mut target = String::from("/mempool");
+            let mut separator = '?';
+            for (key, value) in [("sort", sort), ("order", order), ("q", filter)] {
+                if !value.is_empty() {
+                    target.push(separator);
+                    separator = '&';
+                    target.push_str(key);
+                    target.push('=');
+                    target.push_str(&crate::format::percent_encode(value));
+                }
+            }
+            if q.get("live").is_some_and(|v| v == "1") {
+                target.push(separator);
+                target.push_str("live=1");
+            }
+            Redirect::to(&theme::link(target)).into_response()
         }
         Err(e) => rpc_error_page(&state, &e).into_response(),
     }
