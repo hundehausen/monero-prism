@@ -455,6 +455,15 @@ h3 {
     color: var(--text);
 }
 
+.chart-data {
+    margin-top: 0.85rem;
+}
+
+.chart-data .table-wrap {
+    max-height: 16rem;
+    overflow: auto;
+}
+
 .charts svg,
 .histogram svg {
     display: block;

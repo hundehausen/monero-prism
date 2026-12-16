@@ -60,7 +60,8 @@ node details and disables all tools by default. See [configuration](docs/configu
   `/charts?blocks=100&end=2000000` for a window ending at a specific height.
   The histogram groups consecutive timestamp differences into 30-second bins,
   counts intervals of 10 minutes or longer together and reports backwards
-  timestamps separately. Download the selected blocks as CSV.
+  timestamps separately. Each line chart has an expandable per-block data
+  table, and the selected window can be downloaded as CSV.
 - **Network statistics**: `/stats` shows throughput, empty blocks, weight
   against the current limit, sampled fees and an estimate of mainnet supply.
   `/mining?hashrate=10000` estimates solo block intervals and rewards.

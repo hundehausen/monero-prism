@@ -243,6 +243,36 @@ fn summaries_use_middle_values_and_round_without_overflow() {
     assert_eq!(summary(&[u128::MAX; 3]), (u128::MAX, u128::MAX));
 }
 
+#[test]
+fn line_chart_data_table_lists_every_point() {
+    let headers = [
+        BlockHeader {
+            height: 10,
+            num_txes: 2,
+            ..Default::default()
+        },
+        BlockHeader {
+            height: 11,
+            num_txes: 5,
+            ..Default::default()
+        },
+    ];
+    let html = chart(
+        "Transactions per block",
+        &headers,
+        |h| u128::from(h.num_txes) * 100,
+        |v| commas(v / 100),
+    )
+    .into_string();
+    assert!(html.contains("<summary>View data · 2 blocks</summary>"));
+    assert!(html.contains("<th class=\"num\">Height</th>"));
+    assert!(html.contains("<th class=\"num\">Transactions per block</th>"));
+    assert!(html.contains("href=\"/block/10\">#10</a>"));
+    assert!(html.contains("href=\"/block/11\">#11</a>"));
+    assert!(html.contains("<td class=\"num mono\">2</td>"));
+    assert!(html.contains("<td class=\"num mono\">5</td>"));
+}
+
 fn chart(
     title: &str,
     headers: &[BlockHeader],
@@ -252,9 +282,10 @@ fn chart(
     let first = &headers[0];
     let last = &headers[headers.len() - 1];
     let values: Vec<_> = headers.iter().map(value).collect();
+    let labels: Vec<_> = values.iter().map(|&v| label(v)).collect();
     let low = *values.iter().min().unwrap();
     let high = *values.iter().max().unwrap();
-    let latest = label(values[values.len() - 1]);
+    let latest = &labels[labels.len() - 1];
     let (median, average) = summary(&values);
     let mut points = String::new();
     for (i, &v) in values.iter().enumerate() {
@@ -277,7 +308,7 @@ fn chart(
                 span { "High " (label(high)) }
             }
             svg viewBox="0 0 720 160" preserveAspectRatio="none" role="img" {
-                title { (title) " by height, " (label(values[0])) " to " (latest) }
+                title { (title) " by height, " (&labels[0]) " to " (latest) }
                 path class="chart-grid" d="M0 4H720 M0 42H720 M0 80H720 M0 118H720 M0 156H720" {}
                 polygon points={"0,160 " (points) "720,160"} {}
                 polyline points=(points) vector-effect="non-scaling-stroke" {}
@@ -290,6 +321,27 @@ fn chart(
             div class="chart-labels chart-summary" {
                 span { "Median " (label(median)) }
                 span { "Average " (label(average)) }
+            }
+            details class="small chart-data" {
+                summary { "View data · " (commas(values.len() as u128)) " blocks" }
+                div class="table-wrap" {
+                    table class="compact" {
+                        thead {
+                            tr {
+                                th class="num" { "Height" }
+                                th class="num" { (title) }
+                            }
+                        }
+                        tbody {
+                            @for (block, value) in headers.iter().zip(&labels) {
+                                tr {
+                                    td class="num mono" { a href=(theme::link(format!("/block/{}", block.height))) { "#" (commas(block.height.into())) } }
+                                    td class="num mono" { (value) }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

@@ -281,6 +281,13 @@ async fn charts_bound_the_rpc_range_and_render_flat_and_varying_series() {
     assert_eq!(page.status(), 200);
     let html = page.text().await.unwrap();
     assert_eq!(html.matches("<svg ").count(), 7);
+    assert_eq!(
+        html.matches("<details class=\"small chart-data\">").count(),
+        6
+    );
+    assert!(html.contains("<summary>View data · 720 blocks</summary>"));
+    assert!(html.contains("<th class=\"num\">Estimated hashrate</th>"));
+    assert!(html.contains("href=\"/block/799\">#799</a>"));
     assert!(html.contains("120–149s: 719"));
     assert!(html.contains("blocks=720&amp;end=79"));
     assert!(html.contains("1.00 kH/s") && html.contains("High 799"));
