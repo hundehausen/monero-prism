@@ -22,9 +22,6 @@ pub(super) fn tx_detail_body(tx: &TxDetail, tools_enabled: bool, on_chain_page: 
         @if tx.double_spend_seen {
             p class="notice warn" { "The daemon reports a potential double spend for this transaction." }
         }
-        @if tx.coinbase {
-            p class="notice" { "Coinbase (miner reward) transaction." }
-        }
         @let mined = tx.block_height.filter(|_| !tx.in_pool);
         @let block_stat = match mined {
             Some(h) => format!("#{h}"),
@@ -324,7 +321,7 @@ pub fn tx_page(
         div class="page-head" {
             div {
                 p class="eyebrow" {
-                    "Transaction "
+                    (if tx.coinbase { "Miner transaction " } else { "Transaction " })
                     @if tx.double_spend_seen { span class="badge badge-warn" { "double spend seen" } }
                 }
                 h1 class="hash-title mono break" title="Click to select" { (tx.hash) }

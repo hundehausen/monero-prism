@@ -1158,6 +1158,59 @@ fn input_tag<'a>(html: &'a str, id: &str) -> &'a str {
 }
 
 #[tokio::test]
+async fn verification_forms_show_precise_xmr_without_returning_secrets() {
+    // Synthetic v1 miner output to the standard address from decode_and_prove_standard_ringct.
+    let raw = concat!(
+        "010001ff0001cb89ec8ff72302",
+        "5395eb2d40386c68bf0b19ed1fc672c5c0c4051ce2ffec6b815c56ed61e7f6d8",
+        "2101a47d1c5386f1e0ad6d1f4e059a58dae483430be3eafce41e879a3b791cac2ea7"
+    );
+    let hash = crypto::parse_tx_hex(raw).unwrap().hash_hex().unwrap();
+    let address = "49EoGL99szpehtkKuWCuaFduM6dopUmCfbaUTo58YgNq2T3rS461w4Xh9EfW7bAiVShu9xkUZeexrQrqaMnWHD9543EykAz";
+    let tx = json!({"tx_hash":hash,"as_hex":raw,"in_pool":false,"block_height":0});
+    let daemon = serve(Router::new()
+        .route("/json_rpc", post(|| async {Json(json!({"result":{"status":"OK","height":100,"synchronized":true,"restricted":true,"nettype":"mainnet"}}))}))
+        .route("/get_transactions",post(move || {
+            let tx = tx.clone();
+            async move {Json(json!({"status":"OK","txs":[tx]}))}
+        }))).await;
+    let base = serve(build_router(state(daemon, false))).await;
+    let client = rpc::http_client_builder().build().unwrap();
+    for (path, field, key, heading) in [
+        (
+            "decode-outputs",
+            "view_key",
+            "05".repeat(32),
+            "Total received",
+        ),
+        (
+            "prove-payment",
+            "tx_key",
+            "03".repeat(32),
+            "Payment verified",
+        ),
+    ] {
+        let response = client
+            .post(format!("{base}/tools/{path}"))
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(tool_form_body(&[
+                ("tx_hash", &hash),
+                ("address", address),
+                (field, &key),
+            ]))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let html = response.text().await.unwrap();
+        assert!(html.contains(heading) && html.contains("1.234567890123 XMR"));
+        assert!(html.contains(">1.234567890123<"));
+        assert!(!html.contains(&key) && !html.contains("Piconero"));
+    }
+}
+
+#[tokio::test]
 async fn tool_forms_show_inline_errors_and_preserve_non_secret_fields() {
     let daemon = serve(Router::new().route(
         "/json_rpc",

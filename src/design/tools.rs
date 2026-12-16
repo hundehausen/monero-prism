@@ -219,10 +219,7 @@ pub fn decode_result_page(result: &DecodeResult, network: Option<Node>) -> HtmlP
             .any(|out| out.matched && !out.amount_verified);
     let content = html! {
         div class="page-head" {
-            div {
-                p class="eyebrow" { "Decode outputs" }
-                h1 { "Result" }
-            }
+            h1 { "Decoded outputs" }
             div class="actions" {
                 a class="btn btn-ghost" href=(theme::link("/tools")) { "← Tools" }
                 a class="btn btn-ghost" href=(theme::link(format!("/tx/{}", result.tx_hash))) { "Transaction" }
@@ -230,7 +227,7 @@ pub fn decode_result_page(result: &DecodeResult, network: Option<Node>) -> HtmlP
         }
         div class="stat-grid" {
             (stat("Matched outputs", &result.matched_count.to_string(), Some(&format!("of {}", result.outputs.len()))))
-            (stat(if incomplete { "Verified subtotal" } else { "Total received" }, &format!("{} XMR", result.total_xmr), None))
+            (stat(if incomplete { "Verified subtotal (XMR)" } else { "Total received (XMR)" }, &result.total_xmr, None))
             (stat("Address type", &result.address_type, Some(&result.network)))
             (confirmation_stat(result.in_pool, result.confirmations))
         }
@@ -307,25 +304,25 @@ fn confirmation_stat(in_pool: bool, count: Option<u64>) -> Html {
 pub fn prove_result_page(result: &ProveResult, network: Option<Node>) -> HtmlPage {
     let content = html! {
         div class="page-head" {
-            div {
-                p class="eyebrow" { "Prove payment" }
-                h1 { @if result.found { "Payment verified" } @else if !result.outputs.is_empty() { "Payment ID not verified" } @else { "No matching outputs" } }
-            }
+            h1 { @if result.found { "Payment verified" } @else if !result.outputs.is_empty() { "Payment ID not verified" } @else { "No matching outputs" } }
             div class="actions" {
                 a class="btn btn-ghost" href=(theme::link("/tools")) { "← Tools" }
                 a class="btn btn-ghost" href=(theme::link(format!("/tx/{}", result.tx_hash))) { "Transaction" }
             }
         }
         @if result.found {
-            p class="receipt" { "Payment verification receipt · " (crate::format::format_utc(crate::format::now_unix())) " · Print or save as PDF using your browser. This receipt records the check and contains no private keys." }
-            p class="notice ok" { "This transaction contains " strong { (result.total_xmr) " XMR" } " for the supplied address." @if result.payment_id_matches == Some(true) { " The integrated payment ID matches." } }
+            p class="notice ok" {
+                "Payment verification receipt · " (crate::format::format_utc(crate::format::now_unix()))
+                @if result.payment_id_matches == Some(true) { " · Payment ID matched" }
+            }
+            p class="receipt" { "Use your browser’s Print menu to save a PDF. The receipt contains no private keys." }
         } @else if !result.outputs.is_empty() {
             p class="notice warn" { "The outputs match the underlying address, but the integrated payment ID is missing or does not match." }
         } @else {
-            p class="notice warn" { "No outputs in this transaction were proven to belong to the supplied address with this transaction key." }
+            p class="notice warn" { "This transaction key did not match any outputs for the supplied address." }
         }
         div class="stat-grid" {
-            (stat("Total", &format!("{} XMR", result.total_xmr), None))
+            (stat("Total (XMR)", &result.total_xmr, None))
             (stat("Matched outputs", &result.outputs.len().to_string(), None))
             (confirmation_stat(result.in_pool, result.confirmations))
             (stat("Address type", &result.address_type, Some(&result.network)))

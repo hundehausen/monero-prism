@@ -134,7 +134,7 @@ fn layout_with_search(
                 meta name="description" content="A minimal, zero-JavaScript, privacy-first Monero block explorer.";
                 title { (title) " · monero-prism" }
                 link rel="icon" href="/assets/icon.svg" type="image/svg+xml";
-                link rel="stylesheet" href="/static/style.css?v=12";
+                link rel="stylesheet" href="/static/style.css?v=13";
             }
             body {
                 a class="skip" href="#main" { "Skip to content" }
