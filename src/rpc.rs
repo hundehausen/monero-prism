@@ -5,9 +5,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 
 const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
@@ -15,6 +15,7 @@ const TX_CHUNK: usize = 50;
 const OUTS_CHUNK: usize = 100;
 pub type OutputId = (u64, u64);
 pub const MAX_RING_OUTPUTS: usize = 4096;
+pub const EMISSION_BLOCKS: u64 = 25;
 
 #[derive(Debug, Clone)]
 pub enum RpcError {
@@ -196,6 +197,12 @@ pub struct FeeEstimate {
     pub fees: Vec<u64>,
     pub quantization_mask: u64,
     pub status: String,
+}
+
+#[derive(Deserialize)]
+pub struct CoinbaseSum {
+    pub emission_amount: u64,
+    pub fee_amount: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -394,6 +401,10 @@ pub struct Rpc {
     clients: std::sync::Mutex<Vec<reqwest::Client>>,
     proxy: Option<reqwest::Proxy>,
     primary: EndpointConfig,
+    fallbacks: Vec<EndpointConfig>,
+    retry_primary_after: Mutex<Option<Instant>>,
+    network: OnceLock<monero::Network>,
+    tip: Mutex<Option<(u64, String)>>,
     unrestricted: Option<EndpointConfig>,
     primary_is_unrestricted: AtomicBool,
     sem: Arc<Semaphore>,
@@ -423,6 +434,10 @@ impl Rpc {
             clients: Default::default(),
             proxy,
             primary,
+            fallbacks: cfg.fallbacks.clone(),
+            retry_primary_after: Mutex::new(None),
+            network: OnceLock::new(),
+            tip: Mutex::new(None),
             unrestricted,
             primary_is_unrestricted: AtomicBool::new(primary_is_unrestricted),
             sem: Arc::new(Semaphore::new(cfg.max_rpc_inflight)),
@@ -586,27 +601,130 @@ impl Rpc {
         serde_json::from_value(value).map_err(|_| RpcError::InvalidData)
     }
 
-    async fn json_primary<T: DeserializeOwned>(
+    async fn primary_request<T: DeserializeOwned>(
         &self,
-        method: &str,
-        params: Value,
-    ) -> Result<T, RpcError> {
-        self.call_json(&self.primary, method, params).await
-    }
-
-    async fn http_primary<T: DeserializeOwned>(
-        &self,
-        path: &str,
+        route: &str,
         body: Value,
     ) -> Result<T, RpcError> {
-        self.call_http(&self.primary, path, body).await
+        if self.fallbacks.is_empty() {
+            return self.request_at(&self.primary, route, body).await;
+        }
+        let cooling = self
+            .retry_primary_after
+            .lock()
+            .unwrap()
+            .is_some_and(|t| t > Instant::now());
+        let attempts = self.fallbacks.len() + usize::from(!cooling);
+        let mut last = RpcError::Unreachable;
+        for (i, ep) in std::iter::once(&self.primary)
+            .chain(&self.fallbacks)
+            .enumerate()
+            .skip(usize::from(cooling))
+        {
+            let request = async {
+                if i > 0 {
+                    let value: Value = self.call_json(ep, "get_info", json!({})).await?;
+                    let info: GetInfo =
+                        serde_json::from_value(value.clone()).map_err(|_| RpcError::InvalidData)?;
+                    if self.check_network(&info).is_err() {
+                        return Err(RpcError::Unreachable);
+                    }
+                    if route == "get_info" {
+                        return serde_json::from_value(value).map_err(|_| RpcError::InvalidData);
+                    }
+                }
+                self.request_at(ep, route, body.clone()).await
+            };
+            let budget = self.timeout / attempts as u32;
+            let budget = if i == 0 {
+                budget.min(Duration::from_secs(3))
+            } else {
+                budget
+            };
+            let result = tokio::time::timeout(budget, request)
+                .await
+                .unwrap_or(Err(RpcError::Timeout));
+            match result {
+                Err(
+                    e @ (RpcError::Timeout
+                    | RpcError::Unreachable
+                    | RpcError::Busy
+                    | RpcError::Http(429 | 500..=599)),
+                ) => {
+                    if i == 0 {
+                        *self.retry_primary_after.lock().unwrap() =
+                            Some(Instant::now() + Duration::from_secs(15));
+                    }
+                    last = e;
+                }
+                other => return other,
+            }
+        }
+        *self.retry_primary_after.lock().unwrap() = None;
+        Err(last)
+    }
+
+    async fn request_at<T: DeserializeOwned>(
+        &self,
+        ep: &EndpointConfig,
+        route: &str,
+        body: Value,
+    ) -> Result<T, RpcError> {
+        if route.starts_with('/') {
+            self.call_http(ep, route, body).await
+        } else {
+            self.call_json(ep, route, body).await
+        }
+    }
+
+    fn check_network(&self, info: &GetInfo) -> Result<(), RpcError> {
+        let net = crate::chain::daemon_network(info);
+        if self.network.get_or_init(|| net) != &net {
+            return Err(RpcError::InvalidData);
+        }
+        Ok(())
+    }
+
+    fn depth(&self, height: u64) -> Option<u64> {
+        self.tip.lock().unwrap().as_ref()?.0.checked_sub(height)
+    }
+
+    fn ttl(&self, height: u64, short: u64) -> Duration {
+        Duration::from_secs(if self.depth(height).is_some_and(|n| n >= 60) {
+            300
+        } else {
+            short
+        })
+    }
+
+    pub async fn key_image_status(&self, image: &str) -> Result<u8, RpcError> {
+        #[derive(Deserialize)]
+        struct Answer {
+            spent_status: [u8; 1],
+        }
+        let result: Answer = self
+            .primary_request("/is_key_image_spent", json!({"key_images":[image]}))
+            .await?;
+        match result.spent_status[0] {
+            n @ 0..=2 => Ok(n),
+            _ => Err(RpcError::InvalidData),
+        }
     }
 
     pub async fn get_info(&self) -> Result<Arc<GetInfo>, RpcError> {
         let info = self
             .cache
             .get_or_load(CacheKey::Info, Duration::from_secs(5), || async {
-                let info: GetInfo = self.json_primary("get_info", json!({})).await?;
+                let info: GetInfo = self.primary_request("get_info", json!({})).await?;
+                self.check_network(&info)?;
+                let height = crate::chain::top_height(&info);
+                let mut tip = self.tip.lock().unwrap();
+                if let Some((old, hash)) = tip.as_ref()
+                    && (height != *old || hash != &info.top_block_hash)
+                {
+                    self.cache.invalidate_chain(height <= *old);
+                }
+                *tip = Some((height, info.top_block_hash.clone()));
                 let bytes = json_size(&info);
                 Ok((Arc::new(info), bytes))
             })
@@ -635,7 +753,7 @@ impl Rpc {
         )
         .await
         {
-            Ok(Ok(info)) if !info.restricted => info,
+            Ok(Ok(info)) if !info.restricted && self.check_network(&info).is_ok() => info,
             _ => {
                 self.cache.insert(
                     CacheKey::ExtraDown,
@@ -657,10 +775,10 @@ impl Rpc {
         self.cache
             .get_or_load(
                 CacheKey::HeaderHeight(height),
-                Duration::from_secs(15),
+                self.ttl(height, 15),
                 || async {
                     let wrapper: HeaderWrapper = self
-                        .json_primary("get_block_header_by_height", json!({ "height": height }))
+                        .primary_request("get_block_header_by_height", json!({ "height": height }))
                         .await?;
                     let bytes = json_size(&wrapper.block_header);
                     Ok((Arc::new(wrapper.block_header), bytes))
@@ -676,7 +794,7 @@ impl Rpc {
                 Duration::from_secs(15),
                 || async {
                     let wrapper: HeaderWrapper = self
-                        .json_primary("get_block_header_by_hash", json!({ "hash": hash }))
+                        .primary_request("get_block_header_by_hash", json!({ "hash": hash }))
                         .await?;
                     let bytes = json_size(&wrapper.block_header);
                     Ok((Arc::new(wrapper.block_header), bytes))
@@ -689,7 +807,7 @@ impl Rpc {
         self.cache
             .get_or_load(CacheKey::HeaderLast, Duration::from_secs(5), || async {
                 let wrapper: HeaderWrapper = self
-                    .json_primary("get_last_block_header", json!({}))
+                    .primary_request("get_last_block_header", json!({}))
                     .await?;
                 let bytes = json_size(&wrapper.block_header);
                 Ok((Arc::new(wrapper.block_header), bytes))
@@ -705,34 +823,57 @@ impl Rpc {
         if start > end {
             return Ok(Arc::new(vec![]));
         }
-        self.cache
+        let mut headers = self
+            .cache
             .get_or_load(
                 CacheKey::HeadersRange { start, end },
-                Duration::from_secs(20),
+                self.ttl(end, 20),
                 || async {
                     let wrapper: HeadersWrapper = self
-                        .json_primary(
+                        .primary_request(
                             "get_block_headers_range",
                             json!({ "start_height": start, "end_height": end }),
                         )
                         .await?;
                     let bytes = json_size(&wrapper.headers);
-                    Ok((Arc::new(wrapper.headers), bytes))
+                    Ok::<_, RpcError>((Arc::new(wrapper.headers), bytes))
                 },
             )
-            .await
+            .await?;
+        if let Some(depth) = self.depth(end)
+            && depth >= 60
+            && headers.last().is_some_and(|h| h.depth != depth)
+        {
+            for h in Arc::make_mut(&mut headers) {
+                h.depth = depth.saturating_add(end.saturating_sub(h.height));
+            }
+        }
+        Ok(headers)
     }
 
     pub async fn get_block(&self, block: BlockRef) -> Result<Arc<GetBlockResult>, RpcError> {
         let key = block.cache_key();
         let params = block.params();
-        self.cache
-            .get_or_load(key, Duration::from_secs(5), || async move {
-                let result: GetBlockResult = self.json_primary("get_block", params).await?;
+        let ttl = match block {
+            BlockRef::Height(h) => self.ttl(h, 5),
+            BlockRef::Hash(_) => Duration::from_secs(5),
+        };
+        let mut result = self
+            .cache
+            .get_or_load(key, ttl, || async move {
+                let result: GetBlockResult = self.primary_request("get_block", params).await?;
                 let bytes = json_size(&result);
-                Ok((Arc::new(result), bytes))
+                Ok::<_, RpcError>((Arc::new(result), bytes))
             })
-            .await
+            .await?;
+        if let Some(depth) = self.depth(result.block_header.height)
+            && depth >= 60
+            && depth != result.block_header.depth
+            && !result.block_header.orphan_status
+        {
+            Arc::make_mut(&mut result).block_header.depth = depth;
+        }
+        Ok(result)
     }
 
     pub async fn get_txs(&self, hashes: &[String]) -> Result<Vec<Arc<TxRpc>>, RpcError> {
@@ -757,8 +898,9 @@ impl Rpc {
         }
 
         for chunk in missing.chunks(TX_CHUNK) {
+            let generation = self.cache.generation();
             let result: GetTransactionsResult = self
-                .http_primary(
+                .primary_request(
                     "/get_transactions",
                     json!({ "txs_hashes": chunk, "decode_as_json": false }),
                 )
@@ -774,11 +916,19 @@ impl Rpc {
                 } else {
                     tx.tx_hash.to_ascii_lowercase()
                 };
-                let ttl = Duration::from_secs(5);
+                let ttl = tx
+                    .block_height
+                    .filter(|_| tx.in_pool == Some(false))
+                    .map_or(Duration::from_secs(5), |h| self.ttl(h, 5));
                 let bytes = tx.as_hex.len() + tx.pruned_as_hex.len() + tx.as_json.len() + 512;
                 let arc = Arc::new(tx);
-                self.cache
-                    .insert(CacheKey::Tx(h.clone()), arc.clone(), bytes, ttl);
+                self.cache.insert_current(
+                    CacheKey::Tx(h.clone()),
+                    arc.clone(),
+                    bytes,
+                    ttl,
+                    generation,
+                );
                 found.insert(h, arc);
             }
         }
@@ -786,13 +936,24 @@ impl Rpc {
         let mut out = vec![];
         for h in hashes {
             if let Some(tx) = found.get(&h.to_ascii_lowercase()) {
-                out.push(tx.clone());
+                let mut tx = tx.clone();
+                if tx.in_pool == Some(false)
+                    && let Some(h) = tx.block_height
+                    && let Some(depth) = self.depth(h)
+                    && depth >= 60
+                    && tx.confirmations != depth.checked_add(1)
+                {
+                    Arc::make_mut(&mut tx).confirmations = depth.checked_add(1);
+                }
+                out.push(tx);
             }
         }
         Ok(out)
     }
 
     pub async fn get_tx(&self, hash: &str) -> Result<Arc<TxRpc>, RpcError> {
+        // A status-only client may never request a block or the dashboard.
+        self.get_info().await?;
         let lower = hash.to_ascii_lowercase();
         let txs = self.get_txs(std::slice::from_ref(&lower)).await?;
         txs.into_iter().next().ok_or(RpcError::NotFound)
@@ -802,7 +963,7 @@ impl Rpc {
         self.cache
             .get_or_load(CacheKey::PoolStats, Duration::from_secs(5), || async {
                 let wrapper: PoolStatsWrapper = self
-                    .http_primary("/get_transaction_pool_stats", json!({}))
+                    .primary_request("/get_transaction_pool_stats", json!({}))
                     .await?;
                 let bytes = json_size(&wrapper.pool_stats);
                 Ok((Arc::new(wrapper.pool_stats), bytes))
@@ -814,7 +975,7 @@ impl Rpc {
         self.cache
             .get_or_load(CacheKey::PoolHashes, Duration::from_secs(5), || async {
                 let wrapper: PoolHashesWrapper = self
-                    .http_primary("/get_transaction_pool_hashes", json!({}))
+                    .primary_request("/get_transaction_pool_hashes", json!({}))
                     .await?;
                 let hashes: Vec<String> = wrapper
                     .tx_hashes
@@ -830,11 +991,40 @@ impl Rpc {
     pub async fn get_fee_estimate(&self) -> Result<Arc<FeeEstimate>, RpcError> {
         self.cache
             .get_or_load(CacheKey::Fee, Duration::from_secs(15), || async {
-                let fee: FeeEstimate = self.json_primary("get_fee_estimate", json!({})).await?;
+                let fee: FeeEstimate = self.primary_request("get_fee_estimate", json!({})).await?;
                 let bytes = json_size(&fee);
                 Ok((Arc::new(fee), bytes))
             })
             .await
+    }
+
+    pub async fn recent_emission(&self, height: u64) -> Option<Arc<CoinbaseSum>> {
+        let ep = self.extra_endpoint()?;
+        let extra = self.get_info_extra().await?;
+        if height == 0 || extra.height < height {
+            return None;
+        }
+        let count = height.min(EMISSION_BLOCKS);
+        self.cache
+            .get_or_load(
+                CacheKey::Emission(height),
+                Duration::from_secs(120),
+                || async {
+                    let result: CoinbaseSum = tokio::time::timeout(
+                        Duration::from_secs(3),
+                        self.call_json(
+                            &ep,
+                            "get_coinbase_tx_sum",
+                            json!({"height":height-count,"count":count}),
+                        ),
+                    )
+                    .await
+                    .map_err(|_| RpcError::Timeout)??;
+                    Ok::<_, RpcError>((Arc::new(result), 128))
+                },
+            )
+            .await
+            .ok()
     }
 
     pub async fn get_outs(
@@ -858,7 +1048,7 @@ impl Rpc {
                                 .map(|(amount, index)| json!({ "amount": amount, "index": index }))
                                 .collect();
                             let wrapper: OutsWrapper = rpc
-                                .http_primary(
+                                .primary_request(
                                     "/get_outs",
                                     json!({ "outputs": outputs, "get_txid": true }),
                                 )

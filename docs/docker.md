@@ -2,7 +2,7 @@
 
 Images are published for `linux/amd64` and `linux/arm64` on GitHub Container
 Registry. `:latest` tracks the latest stable release; prereleases never update
-it. Pin a version such as `:0.2.1` for reproducible deployments.
+it. Pin the version you deploy, for example `:0.3.0` once published.
 
 Replace the example URL with a restricted RPC endpoint reachable from the
 container. If your node uses `--rpc-login`, export `MONEROD_RPC_USER` and
@@ -16,7 +16,7 @@ docker run --rm -p 127.0.0.1:8082:8082 \
   --memory 256m --pids-limit 64 \
   -e MONEROD_RESTRICTED_URL \
   -e MONEROD_RPC_USER -e MONEROD_RPC_PASSWORD -e MONEROD_RPC_AUTH \
-  ghcr.io/hundehausen/monero-prism:0.2.1
+  ghcr.io/hundehausen/monero-prism:0.3.0
 ```
 
 For a daemon on the Docker host, either use `--network host` and bind

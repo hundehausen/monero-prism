@@ -1,4 +1,6 @@
 use super::*;
+mod explorer;
+mod performance;
 use axum::Json;
 use serde_json::{Value, json};
 use std::sync::{
@@ -23,6 +25,8 @@ fn test_config(url: String, disable_tools: bool) -> Config {
         bind: "127.0.0.1:0".into(),
         restricted: Some(config::EndpointConfig { url }),
         unrestricted: None,
+        fallbacks: vec![],
+        base_url: None,
         proxy: None,
         cache_bytes: 1024 * 1024,
         disable_tools,
@@ -243,12 +247,14 @@ async fn charts_bound_the_rpc_range_and_render_flat_and_varying_series() {
             Json(match body["method"].as_str().unwrap() {
                 "get_info" => json!({"result":{"status":"OK","height":800,"target":120}}),
                 "get_block_headers_range" => {
-                    assert_eq!(body["params"]["start_height"], 80);
-                    assert_eq!(body["params"]["end_height"], 799);
-                    let headers: Vec<_> = (80..800)
+                    let start = body["params"]["start_height"].as_u64().unwrap();
+                    let end = body["params"]["end_height"].as_u64().unwrap();
+                    assert!(matches!((start, end), (80, 799) | (55, 79) | (0, 3)));
+                    let headers: Vec<_> = (start..=end)
                         .map(|height| {
                             json!({
-                                "height":height, "num_txes":height, "difficulty":120000
+                                "height":height, "num_txes":height, "difficulty":120000,
+                                "timestamp":height * 120
                             })
                         })
                         .collect();
@@ -274,9 +280,169 @@ async fn charts_bound_the_rpc_range_and_render_flat_and_varying_series() {
         .unwrap();
     assert_eq!(page.status(), 200);
     let html = page.text().await.unwrap();
-    assert_eq!(html.matches("<svg ").count(), 4);
+    assert_eq!(html.matches("<svg ").count(), 7);
+    assert!(html.contains("120–149s: 719"));
+    assert!(html.contains("blocks=720&amp;end=79"));
     assert!(html.contains("1.00 kH/s") && html.contains("High 799"));
+    assert!(!html.contains("Transactions / s") && !html.contains("Empty blocks"));
+    let network = client
+        .get(format!("{base}/stats?blocks=25&end=79"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(network.contains("Transactions / s") && network.contains("Empty blocks"));
     assert!(!html.contains("NaN") && !html.contains("<script"));
+    let historical = client
+        .get(format!("{base}/charts?blocks=25&end=79"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    for label in [
+        "Blocks 55 to 79",
+        "blocks=25&amp;end=54",
+        "blocks=25&amp;end=104",
+        "blocks=100&amp;end=79",
+    ] {
+        assert!(historical.contains(label), "{label}");
+    }
+    let genesis = client
+        .get(format!("{base}/charts?blocks=25&end=3"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(genesis.contains("Blocks 0 to 3") && !genesis.contains("← Older"));
+    for end in ["800", "-1", "18446744073709551615"] {
+        let response = client
+            .get(format!("{base}/charts?end={end}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 400);
+    }
+}
+
+#[tokio::test]
+async fn transaction_tracking_stops_at_maturity_and_uses_inclusion_ages() {
+    let daemon = serve(
+        Router::new()
+            .route(
+                "/json_rpc",
+                post(|| async { Json(json!({"result":{"status":"OK","height":110}})) }),
+            )
+            .route(
+                "/get_transactions",
+                post(|Json(body): Json<Value>| async move {
+                    let hash = body["txs_hashes"][0].as_str().unwrap();
+                    let height = match hash.as_bytes()[0] {
+                        b'a' => None,
+                        b'b' => Some(104),
+                        _ => Some(100),
+                    };
+                    Json(json!({"status":"OK", "txs":[{
+                        "tx_hash":hash, "in_pool":height.is_none(), "block_height":height,
+                        "pruned_as_hex":include_str!("../tests/fixtures/pruned.hex").trim()
+                    }]}))
+                }),
+            )
+            .route(
+                "/get_outs",
+                post(|Json(body): Json<Value>| async move {
+                    let count = body["outputs"].as_array().unwrap().len();
+                    Json(json!({"status":"OK","outs":vec![json!({"height":90}); count]}))
+                }),
+            ),
+    )
+    .await;
+    let base = serve(build_router(state(daemon, false))).await;
+    let client = rpc::http_client_builder().build().unwrap();
+    let tx = |id: &str| format!("{base}/tx/{}", id.repeat(64));
+    let page = client.get(tx("b")).send().await.unwrap();
+    assert!(!page.headers().contains_key("refresh"));
+    let html = page.text().await.unwrap();
+    assert!(html.contains("Estimated unlock in ~8m"));
+    assert!(html.contains("Ring member ages at inclusion"));
+    assert!(html.contains("28m") && html.contains("38m"));
+    assert!(html.contains("name=\"view_key\""));
+    for id in ["a", "b", "c"] {
+        let live = client
+            .get(format!("{}?live=1", tx(id)))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(live.headers().contains_key("refresh"), id != "c");
+        let html = live.text().await.unwrap();
+        assert_eq!(html.contains("name=\"view_key\""), id == "c");
+        assert_eq!(html.contains("Maturity reached"), id == "c");
+        assert_eq!(html.contains("Ring member ages now"), id == "a");
+    }
+}
+
+#[tokio::test]
+async fn fees_and_emission_require_complete_data() {
+    let daemon = serve(Router::new()
+        .route("/json_rpc", post(|Json(body): Json<Value>| async move {
+            let result = match body["method"].as_str().unwrap() {
+                "get_info" => json!({"status":"OK","height":500}),
+                "get_fee_estimate" => json!({"status":"OK","fee":7777,"quantization_mask":10000}),
+                "get_block" => {
+                    let height = body["params"]["height"].as_u64().unwrap();
+                    let hashes: Vec<_> = (0..height).map(|id|format!("{id:064x}")).collect();
+                    json!({"status":"OK","block_header":{"height":height,"num_txes":height,"reward":600710080000u64},"tx_hashes":hashes})
+                }
+                _ => unreachable!(),
+            };
+            Json(json!({"result":result}))
+        }))
+        .route("/get_transactions",post(|| async {
+            Json(json!({"status":"OK","txs":[{
+                "tx_hash":"0".repeat(64),
+                "pruned_as_hex":include_str!("../tests/fixtures/pruned.hex").trim()
+            }]}))
+        }))
+    ).await;
+    let base = serve(build_router(state(daemon, true))).await;
+    let client = rpc::http_client_builder().build().unwrap();
+    for weight in ["0", "-1", "1.5", "2000001"] {
+        let resp = client
+            .get(format!("{base}/fees?weight={weight}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 400);
+    }
+    let html = client
+        .get(format!("{base}/fees?weight=3"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(html.contains("Base") && html.contains("0.00000003"));
+    for h in 0..=2 {
+        let html = client
+            .get(format!("{base}/block/{h}"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        match h {
+            0 => assert!(html.contains("Transaction fees <strong>0 XMR")),
+            1 => assert!(html.contains("Newly emitted <strong>0.6 XMR")),
+            _ => assert!(html.contains("complete, consistent") && !html.contains("Newly emitted")),
+        }
+    }
 }
 
 #[tokio::test]
@@ -297,7 +463,11 @@ async fn mempool_filters_all_hashes_before_loading_and_excludes_mined_transactio
             ]}))
         }))).await;
     let app = state(daemon, false);
-    let view = chain::mempool_view(&app, "time", "desc", "A")
+    let later = chain::mempool_view(&app, "fee", "desc", "", 1)
+        .await
+        .unwrap();
+    assert_eq!(later.txs[0].hash, "a".repeat(64));
+    let view = chain::mempool_view(&app, "time", "desc", "A", 0)
         .await
         .unwrap();
     assert_eq!(
@@ -468,7 +638,7 @@ async fn missing_hash_list_is_not_an_empty_pool() {
         post(|| async { Json(json!({"status":"OK","pool_stats":{"txs_total":4}})) }),
     ))
     .await;
-    let view = chain::mempool_view(&state(daemon, false), "fee", "desc", "")
+    let view = chain::mempool_view(&state(daemon, false), "fee", "desc", "", 0)
         .await
         .unwrap();
     assert_eq!(view.stats.txs_total, 4);
@@ -650,7 +820,9 @@ async fn hide_mempool_times_removes_timestamps_oldest_and_time_sorting() {
     let mut cfg = test_config(daemon, false);
     cfg.hide_mempool_times = true;
     let app = AppState::new(cfg).unwrap();
-    let view = chain::mempool_view(&app, "time", "desc", "").await.unwrap();
+    let view = chain::mempool_view(&app, "time", "desc", "", 0)
+        .await
+        .unwrap();
     assert_eq!(view.sort, "fee_rate");
     assert_eq!(view.stats.oldest, 0);
     assert!(!view.received_time_available);

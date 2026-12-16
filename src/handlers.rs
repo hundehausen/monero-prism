@@ -1,6 +1,7 @@
 use crate::chain;
 use crate::crypto;
 use crate::design;
+use crate::design::theme;
 use crate::format::valid_hash;
 use crate::rpc::{BlockRef, RpcError};
 use crate::state::AppState;
@@ -228,7 +229,7 @@ pub async fn page_block(State(state): State<AppState>, Path(id): Path<String>) -
             return page.into_response();
         }
     };
-    design::block_page(&view, Some(network), !state.cfg.disable_tools).into_response()
+    design::block_page(&view, Some(network), !state.cfg.disable_tools, false).into_response()
 }
 
 pub async fn page_block_raw(State(state): State<AppState>, Path(id): Path<String>) -> Response {
@@ -260,14 +261,50 @@ pub async fn page_block_raw(State(state): State<AppState>, Path(id): Path<String
     }
 }
 
-pub async fn page_tx(State(state): State<AppState>, Path(hash): Path<String>) -> Response {
+pub async fn page_tx(
+    State(state): State<AppState>,
+    Path(hash): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
     let h = match parse_tx_hash_input(&hash) {
         Ok(h) => h,
         Err(msg) => return bad_page(&state, "Invalid transaction", &msg).into_response(),
     };
     let network = current_node(&state).await;
-    match chain::tx_detail(&state, &h).await {
-        Ok(detail) => design::tx_page(&detail, network, !state.cfg.disable_tools).into_response(),
+    render_tx(
+        &state,
+        &h,
+        network,
+        q.get("live").is_some_and(|v| v == "1"),
+        false,
+    )
+    .await
+    .into_response()
+}
+
+async fn render_tx(
+    state: &AppState,
+    hash: &str,
+    network: Option<design::Node>,
+    live: bool,
+    private: bool,
+) -> design::HtmlPage {
+    match chain::tx_detail(state, hash).await {
+        Ok(detail) => {
+            let neighbors = if let Some(height) = detail.block_height.filter(|_| !detail.in_pool) {
+                state.rpc.get_block(BlockRef::Height(height)).await.ok()
+            } else {
+                None
+            };
+            design::tx_page(
+                &detail,
+                network,
+                !state.cfg.disable_tools,
+                live,
+                neighbors.as_deref(),
+                private,
+            )
+        }
         Err(e) => {
             if matches!(e, RpcError::NotFound) {
                 design::error_page(
@@ -277,9 +314,8 @@ pub async fn page_tx(State(state): State<AppState>, Path(hash): Path<String>) ->
                     network,
                     !state.cfg.disable_tools,
                 )
-                .into_response()
             } else {
-                rpc_error_page(&state, &e).into_response()
+                rpc_error_page(state, &e)
             }
         }
     }
@@ -311,54 +347,81 @@ pub async fn page_tx_raw(State(state): State<AppState>, Path(hash): Path<String>
     }
 }
 
+pub async fn page_fees(
+    State(state): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> design::HtmlPage {
+    let weight = match crate::fees::weight(q.get("weight")) {
+        Ok(n) => n,
+        Err(msg) => return bad_page(&state, "Invalid weight", msg),
+    };
+    match state.rpc.get_fee_estimate().await {
+        Ok(fees) => design::fees::page(
+            &fees,
+            weight,
+            current_node(&state).await,
+            !state.cfg.disable_tools,
+        ),
+        Err(e) => rpc_error_page(&state, &e),
+    }
+}
+
 pub async fn page_charts(
     State(state): State<AppState>,
     Query(q): Query<HashMap<String, String>>,
 ) -> design::HtmlPage {
-    let range = match q.get("blocks") {
-        None => 100,
-        Some(value) => match value.parse::<u64>() {
-            Ok(n) if design::charts::RANGES.contains(&n) => n,
-            _ => return bad_page(&state, "Invalid range", "Choose 25, 100 or 720 blocks."),
-        },
+    match crate::stats::Window::load(&state, &q).await {
+        Ok(w) => design::charts::page(&w, node(&state, &w.info).await, !state.cfg.disable_tools),
+        Err(e) => window_error(&state, e),
+    }
+}
+
+fn window_error(state: &AppState, e: crate::stats::WindowError) -> design::HtmlPage {
+    match e {
+        crate::stats::WindowError::Invalid(message) => bad_page(state, "Invalid window", message),
+        crate::stats::WindowError::Rpc(e) => rpc_error_page(state, &e),
+    }
+}
+
+pub async fn page_stats(
+    State(state): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> design::HtmlPage {
+    let w = match crate::stats::Window::load(&state, &q).await {
+        Ok(w) => w,
+        Err(e) => return window_error(&state, e),
     };
-    let info = match state.rpc.get_info().await {
-        Ok(info) => info,
-        Err(e) => return rpc_error_page(&state, &e),
-    };
-    let start = info.height.saturating_sub(range);
-    let headers = if info.height == 0 {
-        Default::default()
-    } else {
-        match state.rpc.get_headers_range(start, info.height - 1).await {
-            Ok(headers)
-                if headers.len() as u64 == info.height - start
-                    && headers
-                        .iter()
-                        .zip(start..)
-                        .all(|(h, height)| h.height == height) =>
-            {
-                headers
-            }
-            Ok(_) => {
-                return design::error_page(
-                    StatusCode::BAD_GATEWAY,
-                    "Incomplete block history",
-                    "The node returned an incomplete or unordered block range. Try refreshing the charts.",
-                    None,
-                    !state.cfg.disable_tools,
-                );
-            }
-            Err(e) => return rpc_error_page(&state, &e),
+    let (emission, fees, network) = tokio::join!(
+        crate::stats::emission(&state, &w.info),
+        w.fee_sample(&state),
+        node(&state, &w.info)
+    );
+    design::network::page(&w, &emission, fees, network, !state.cfg.disable_tools)
+}
+
+pub async fn page_mining(
+    State(state): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> design::HtmlPage {
+    let rate = match q.get("hashrate").map_or(Ok(10000u64), |v| v.parse()) {
+        Ok(n @ 1..=1_000_000_000_000) => n,
+        _ => {
+            return bad_page(
+                &state,
+                "Invalid hashrate",
+                "Enter 1 to 1,000,000,000,000 hashes per second.",
+            );
         }
     };
-    design::charts::page(
-        &headers,
-        range,
-        if info.target == 0 { 120 } else { info.target },
-        node(&state, &info).await,
-        !state.cfg.disable_tools,
-    )
+    match crate::stats::Window::load(&state, &HashMap::new()).await {
+        Ok(w) => design::network::mining(
+            &w,
+            rate,
+            node(&state, &w.info).await,
+            !state.cfg.disable_tools,
+        ),
+        Err(e) => window_error(&state, e),
+    }
 }
 
 pub async fn page_mempool(
@@ -369,7 +432,19 @@ pub async fn page_mempool(
     let order = q.get("order").map(|s| s.as_str()).unwrap_or("desc");
     let filter = q.get("q").map(|s| s.as_str()).unwrap_or("");
     let network = current_node(&state).await;
-    match chain::mempool_view(&state, sort, order, filter).await {
+    let Ok(page) = q.get("page").map_or(Ok(0usize), |s| s.parse()) else {
+        return bad_page(
+            &state,
+            "Invalid page",
+            "Use a non-negative mempool page number.",
+        )
+        .into_response();
+    };
+    if filter.len() > 64 || !filter.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return bad_page(&state, "Invalid filter", "Enter a hexadecimal hash prefix.")
+            .into_response();
+    }
+    match chain::mempool_view(&state, sort, order, filter, page).await {
         Ok(view) => design::mempool_page(
             &view,
             network,
@@ -377,6 +452,9 @@ pub async fn page_mempool(
             q.get("live").is_some_and(|v| v == "1"),
         )
         .into_response(),
+        Err(RpcError::NotFound) if page > 0 => {
+            Redirect::to(&theme::link("/mempool")).into_response()
+        }
         Err(e) => rpc_error_page(&state, &e).into_response(),
     }
 }
@@ -396,7 +474,7 @@ pub async fn page_search(
 ) -> Response {
     let query = q.get("q").map(|s| s.trim()).unwrap_or("");
     if query.is_empty() {
-        return Redirect::to("/").into_response();
+        return Redirect::to(&theme::link("/")).into_response();
     }
     match chain::search(&state, query).await {
         Ok(Some(result)) => {
@@ -405,17 +483,120 @@ pub async fn page_search(
             } else {
                 format!("/tx/{}", result.id)
             };
-            Redirect::to(&target).into_response()
+            Redirect::to(&theme::link(target)).into_response()
         }
         Ok(None) => design::error_page(
             StatusCode::NOT_FOUND,
             "Nothing found",
-            "No block or transaction matches that query. Search accepts a block height, a 64-character block hash, or a 64-character transaction hash.",
+            "Enter a block height, a 64-character block or transaction hash, or a UTC date like 2024-02-29.",
             None,
             !state.cfg.disable_tools,
         )
         .into_response(),
         Err(e) => rpc_error_page(&state, &e).into_response(),
+    }
+}
+
+pub async fn private_search(
+    State(state): State<AppState>,
+    Form(form): Form<HashMap<String, String>>,
+) -> Response {
+    let query = form.get("q").map_or("", String::as_str);
+    let tools = !state.cfg.disable_tools;
+    let network = current_node(&state).await;
+    match chain::search(&state, query).await {
+        Ok(Some(result)) if result.kind == "block" => {
+            let Ok(reference) = parse_block_ref_input(&result.id) else {
+                return bad_page(&state, "Invalid block", "Check the height or hash.")
+                    .into_response();
+            };
+            match chain::block_view(&state, reference).await {
+                Ok(view) => design::block_page(&view, network, tools, true),
+                Err(e) => rpc_error_page(&state, &e),
+            }
+        }
+        Ok(Some(result)) => render_tx(&state, &result.id, network, false, true).await,
+        Ok(None) => design::error_page(
+            StatusCode::NOT_FOUND,
+            "Nothing found",
+            "Check the height, hash or UTC date.",
+            network,
+            tools,
+        ),
+        Err(e) => rpc_error_page(&state, &e),
+    }
+    .into_response()
+}
+
+pub async fn instance(State(state): State<AppState>) -> design::HtmlPage {
+    design::explore::instance(current_node(&state).await, &state.cfg)
+}
+
+pub async fn share(
+    State(state): State<AppState>,
+    Path((kind, id)): Path<(String, String)>,
+    headers: axum::http::HeaderMap,
+) -> design::HtmlPage {
+    if !matches!(kind.as_str(), "block" | "tx") || !valid_hash(&id) {
+        return bad_page(
+            &state,
+            "Invalid link",
+            "Choose a block or transaction hash.",
+        );
+    }
+    let origin = state.cfg.base_url.clone().or_else(|| {
+        let host = headers.get(header::HOST)?.to_str().ok()?;
+        if host.len() > 255
+            || !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
+        {
+            return None;
+        }
+        let url = format!("http://{host}");
+        reqwest::Url::parse(&url).ok().map(|_| url)
+    });
+    let Some(origin) = origin else {
+        return bad_page(&state, "Unknown site address", "Set an explorer base URL.");
+    };
+    let path = format!("/{kind}/{id}");
+    design::explore::share(
+        &format!("{origin}{path}"),
+        &path,
+        current_node(&state).await,
+        !state.cfg.disable_tools,
+    )
+}
+
+pub async fn post_address(
+    State(state): State<AppState>,
+    Form(form): Form<HashMap<String, String>>,
+) -> design::HtmlPage {
+    let Ok(addr) = crypto::parse_address(form.get("address").map_or("", String::as_str)) else {
+        return bad_page(
+            &state,
+            "Invalid Monero address",
+            "Check the length, characters and checksum.",
+        );
+    };
+    design::explore::address(&addr, current_node(&state).await)
+}
+
+pub async fn post_image(
+    State(state): State<AppState>,
+    Form(form): Form<HashMap<String, String>>,
+) -> design::HtmlPage {
+    let image = form.get("key_image").map_or("", String::as_str).trim();
+    if !valid_hash(image) {
+        return bad_page(
+            &state,
+            "Invalid key image",
+            "Enter a 64-character hexadecimal key image.",
+        );
+    }
+    match state.rpc.key_image_status(image).await {
+        Ok(status) => design::explore::image(image, status, current_node(&state).await),
+        Err(e) => rpc_error_page(&state, &e),
     }
 }
 

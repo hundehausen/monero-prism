@@ -6,10 +6,12 @@ mod chain;
 mod config;
 mod crypto;
 mod design;
+mod fees;
 mod format;
 mod handlers;
 mod rpc;
 mod state;
+mod stats;
 #[cfg(test)]
 mod tests;
 mod views;
@@ -43,7 +45,8 @@ async fn guard(State(state): State<AppState>, req: Request, next: Next) -> Respo
             ));
         }
     };
-    let result = tokio::time::timeout(timeout_d, next.run(req)).await;
+    let page = design::theme::Page::from_request(&req);
+    let result = tokio::time::timeout(timeout_d, page.render(next.run(req))).await;
     drop(permit);
     match result {
         Ok(resp)
@@ -135,6 +138,8 @@ fn build_router(state: AppState) -> Router {
             .route("/tools/raw-tx", post(handlers::post_raw_tx))
             .layer(DefaultBodyLimit::max(state.cfg.max_raw_tx_body_bytes))
             .route("/tools", get(handlers::page_tools))
+            .route("/tools/address", post(handlers::post_address))
+            .route("/tools/key-image", post(handlers::post_image))
             .route("/tools/decode-outputs", post(handlers::post_decode_outputs))
             .route("/tools/prove-payment", post(handlers::post_prove_payment))
     };
@@ -148,15 +153,33 @@ fn build_router(state: AppState) -> Router {
         .route("/tx/{hash}/raw", get(handlers::page_tx_raw))
         .route("/mempool", get(handlers::page_mempool))
         .route("/charts", get(handlers::page_charts))
-        .route("/search", get(handlers::page_search))
+        .route("/stats", get(handlers::page_stats))
+        .route("/mining", get(handlers::page_mining))
+        .route("/fees", get(handlers::page_fees))
+        .route(
+            "/search",
+            get(handlers::page_search).post(handlers::private_search),
+        )
+        .route("/instance", get(handlers::instance))
+        .route("/share/{kind}/{id}", get(handlers::share))
         .merge(tools)
         .route("/api", get(handlers::page_api_docs))
         .route("/api/v1/networkinfo", get(api::networkinfo))
+        .route("/api/v1/height", get(api::height))
+        .route("/api/v1/stats", get(api::stats))
+        .route("/api/v1/charts", get(api::charts))
+        .route("/api/v1/blocks.csv", get(api::csv))
+        .route("/api/v1/emission", get(api::emission))
+        .route("/api/v1/capabilities", get(api::capabilities))
+        .route("/api/v1/fees", get(api::fees))
+        .route("/api/v1/openapi.json", get(api::openapi))
         .route("/api/v1/feeestimate", get(api::feeestimate))
         .route("/api/v1/blocks", get(api::blocks))
         .route("/api/v1/blocks/{start}/{end}", get(api::blocks_range))
         .route("/api/v1/block/{id}", get(api::block))
         .route("/api/v1/tx/{hash}", get(api::tx))
+        .route("/api/v1/tx/{hash}/status", get(api::tx_status))
+        .route("/api/v1/tx/{hash}/rings", get(api::rings))
         .route("/api/v1/transactions", get(api::transactions))
         .route("/api/v1/mempool", get(api::mempool))
         .route("/api/v1/rawblock/{id}", get(api::rawblock))

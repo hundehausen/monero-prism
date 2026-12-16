@@ -2,14 +2,16 @@
 
 # monero-prism
 
-**A full Monero block explorer in a 1.65 MB download.**
-One static Rust binary on `scratch`, UI included. Zero JavaScript, no database,
-no keys, nothing stored on disk. It talks only to your `monerod` over RPC.
+**A self-hosted Monero block explorer in one static Rust binary.**
+The UI runs without JavaScript, a database or writable storage. Prism reads
+chain data from the `monerod` endpoints you configure.
 
 Built for self-hosters and Monero Suite deployments that want a hardened
 explorer that is safe to expose publicly or as a Tor onion service.
 
-![monero-prism dashboard showing Monero mainnet statistics, recent blocks, and pending transactions](assets/dashboard.png)
+[![Monero mainnet dashboard with recent blocks, pending transactions and the current base fee](assets/dashboard.png)](assets/dashboard.png)
+
+[Browse feature screenshots](#screenshots)
 
 ## Quick start
 
@@ -31,28 +33,64 @@ cargo run --release
 ```
 
 Open <http://127.0.0.1:8082/>. Optionally set `MONEROD_UNRESTRICTED_URL` to
-enable peer counts, node version and alt blocks.
+enable peer counts, node version, alt blocks and recent emission totals.
 
-For a public instance, set `MONERO_PRISM_PUBLIC_MODE=1` and
-`MONERO_PRISM_DISABLE_TOOLS=1`.
+For a public instance, set `MONERO_PRISM_PUBLIC_MODE=1`. This hides local
+node details and disables all tools by default. See [configuration](docs/configuration.md).
 
 ## Features
 
-- **Blocks and transactions**: dashboard, paging, block detail, raw hex, inputs
-  with resolved ring members, outputs, fees, RingCT type, payment IDs.
-- **Mempool**: sortable and filterable by hash prefix, with optional
-  auto-refresh (`/?live=1`, `/mempool?live=1`).
-- **Network charts**: hashrate, tx count, block size and reward over 25, 100 or
-  720 blocks, rendered as inline SVG with no history database.
-- **Search**: block height, block hash or transaction hash.
-- **Verification tools**: decode outputs, prove/check payment, inspect raw
-  transactions. Server-side and POST-only. See [docs/tools.md](docs/tools.md).
-- **JSON API** under `/api/v1`. See [docs/api.md](docs/api.md).
+- **Blocks and transactions**: block rewards split into emission and fees when
+  all fees are known, raw hex, outputs, RingCT type and payment IDs. Expand an
+  input's ring members to see the age distribution, creation heights and
+  outputs shared across rings. Confirmed transactions show estimated ages
+  at inclusion alongside current ages.
+- **Confirmation tracking**: opt in with `/tx/{hash}?live=1` for 30-second
+  updates until maturity. Estimates use the two-minute target after inclusion,
+  10 confirmations for ordinary transactions and 60 for miner rewards, plus
+  explicit height or time locks. Opening payment verification pauses refresh.
+- **Fee calculator**: `/fees?weight=1500` compares the node's priority rates,
+  rounded up to its fee increment. Select a transaction's fee to use its weight.
+- **Mempool**: filter by hash prefix, then sort each page of up to 250
+  transactions. Opt into auto-refresh at `/?live=1` or `/mempool?live=1`.
+- **Network charts**: hashrate, difficulty, tx count, size, weight, reward and block time
+  distribution over 25, 100 or 720 blocks, rendered as inline SVG. Use
+  `/charts?blocks=100&end=2000000` for a window ending at a specific height.
+  The histogram groups consecutive timestamp differences into 30-second bins,
+  counts intervals of 10 minutes or longer together and reports backwards
+  timestamps separately. Download the selected blocks as CSV.
+- **Network statistics**: `/stats` shows throughput, empty blocks, weight
+  against the current limit, sampled fees and an estimate of mainnet supply.
+  `/mining?hashrate=10000` estimates solo block intervals and rewards.
+- **Search**: enter a TXID, block height, block hash or UTC date such as
+  `2024-02-29`. Search uses POST to keep the query and result out of the
+  address bar. Choose **Permalink** to open a bookmarkable URL.
+- **Browsing**: move between transactions in the same block, share a block
+  or transaction by QR code, and choose a light or dark theme. Internal links
+  and forms carry `theme=light` or `theme=dark` between pages without cookies.
+  Auto follows the system setting.
+- **Verification tools**: inspect addresses, check key images, decode outputs,
+  verify payments, print receipts and inspect raw transactions. Checks run on
+  the server via POST. See [docs/tools.md](docs/tools.md).
+- **Read-only API** under `/api/v1`, with an OpenAPI document at
+  `/api/v1/openapi.json`. See [docs/api.md](docs/api.md).
 - **Privacy and security by default**: no JavaScript, cookies, access logs or
   external requests, plus strict CSP and bounded resources. See
   [docs/security.md](docs/security.md).
-- **Node flexibility**: works with restricted RPC alone, supports pruned nodes
-  and degrades gracefully instead of erroring.
+- **Node flexibility**: supports restricted and pruned nodes and optional
+  failover to trusted RPC endpoints.
+
+## Screenshots
+
+Select a screenshot to open it at full size.
+
+| Dark theme | Light theme |
+| :--- | :--- |
+| [![Hashrate, transaction count, block size and reward charts](assets/charts.png)](assets/charts.png) **Network charts** | [![Throughput, block weight, fee distribution and tail emission](assets/network.png)](assets/network.png) **Network statistics** |
+| [![Ring member age distribution and output creation heights](assets/ring-members.png)](assets/ring-members.png) **Ring members** | [![Block reward split into newly issued XMR and transaction fees](assets/block.png)](assets/block.png) **Block rewards** |
+| [![Histogram of observed block intervals against the two-minute target](assets/block-times.png)](assets/block-times.png) **Block times** | [![Transaction confirmation progress and estimated unlock time](assets/confirmations.png)](assets/confirmations.png) **Confirmation tracking** |
+| [![Fee estimates by transaction weight and priority](assets/fees.png)](assets/fees.png) **Fee calculator** | [![Expected mining rewards and solo block interval at 10 kH/s](assets/mining.png)](assets/mining.png) **Mining calculator** |
+| [![Address inspection, key image checks and output decoding forms](assets/tools.png)](assets/tools.png) **Verification tools** | [![Pending transactions sorted by fee rate with a hash prefix filter](assets/mempool.png)](assets/mempool.png) **Mempool** |
 
 ## Docs
 
@@ -67,7 +105,11 @@ For a public instance, set `MONERO_PRISM_PUBLIC_MODE=1` and
 ```bash
 cargo test
 cargo clippy -- -D warnings
+cargo test --release --locked benchmark_explorer -- --ignored --nocapture
 ```
+
+The benchmark times cached header lookups, pruned transaction decoding and
+720-block chart rendering with local fixtures. It needs no running daemon.
 
 ## License
 

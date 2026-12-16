@@ -22,7 +22,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 pub const MAX_INPUTS: usize = 4096;
 pub const MAX_OUTPUTS: usize = 8192;
-const TARGET_BLOCK_TIME_SECONDS: u64 = 120;
+pub const TARGET_BLOCK_TIME_SECONDS: u64 = 120;
 
 #[derive(Clone)]
 pub struct ParsedTx {
@@ -1203,6 +1203,9 @@ mod tests {
         let id = monero::util::address::PaymentId::from_slice(&[42; 8]);
         let integrated =
             Address::integrated(Network::Mainnet, addr.public_spend, addr.public_view, id);
+        let inspected =
+            crate::design::explore::address(&parse_address(&integrated.to_string()).unwrap(), None);
+        assert!(inspected.body.contains("2a2a2a2a2a2a2a2a"));
         let prove = |tx| {
             prove_payment(
                 &parsed(tx),

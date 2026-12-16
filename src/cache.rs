@@ -4,6 +4,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex as AsyncMutex;
@@ -32,6 +33,7 @@ pub enum CacheKey {
     PoolStats,
     PoolHashes,
     Fee,
+    Emission(u64),
     Outs(String),
     AltHeaderHash(String),
     AltBlocks,
@@ -185,6 +187,7 @@ pub struct Cache {
     shards: Box<[Mutex<Shard>]>,
     max_bytes: usize,
     flights: Mutex<HashMap<CacheKey, Weak<AsyncMutex<()>>>>,
+    generation: AtomicU64,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -212,6 +215,7 @@ impl Cache {
             shards,
             max_bytes,
             flights: Mutex::new(HashMap::new()),
+            generation: AtomicU64::new(0),
         }
     }
 
@@ -269,6 +273,21 @@ impl Cache {
         bytes: usize,
         ttl: Duration,
     ) {
+        self.insert_current(key, value, bytes, ttl, self.generation());
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    pub fn insert_current<T: Any + Send + Sync>(
+        &self,
+        key: CacheKey,
+        value: Arc<T>,
+        bytes: usize,
+        ttl: Duration,
+        generation: u64,
+    ) {
         if ttl.is_zero() {
             return;
         }
@@ -277,7 +296,7 @@ impl Cache {
             return;
         }
         let mut shard = lock(self.shard_for(&key));
-        if bytes > shard.max_bytes {
+        if bytes > shard.max_bytes || generation != self.generation() {
             return;
         }
         let now = Instant::now();
@@ -352,8 +371,14 @@ impl Cache {
         if let Some(value) = self.get::<T>(&key) {
             return Ok(value);
         }
+        let generation = self.generation();
         let (value, bytes) = load().await?;
-        self.insert(key, value.clone(), bytes, ttl);
+        // A fresh get_info can itself advance the generation.
+        if key == CacheKey::Info {
+            self.insert(key, value.clone(), bytes, ttl);
+        } else {
+            self.insert_current(key, value.clone(), bytes, ttl, generation);
+        }
         Ok(value)
     }
 
@@ -387,6 +412,21 @@ impl Cache {
             stats.evictions = stats.evictions.saturating_add(shard.evictions);
         }
         stats
+    }
+
+    pub fn invalidate_chain(&self, reorg: bool) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        for shard in &self.shards {
+            let mut shard = lock(shard);
+            if reorg {
+                while let Some(slot) = shard.tail {
+                    shard.remove_slot(slot);
+                }
+            } else {
+                // Discard tip-sensitive entries, retaining long-lived history.
+                shard.purge_expired(Instant::now() + Duration::from_secs(20));
+            }
+        }
     }
 }
 

@@ -12,11 +12,22 @@ on the explorer server. They are HTML-only and POST-only.
   and parsed secret-key storage on drop, including cancelled requests. HTTP
   and form parser buffers, temporary copies and library internals may remain
   in memory.
-- `MONERO_PRISM_DISABLE_TOOLS=1` removes the tools entirely (nav link and
-  routes). Combine it with `MONERO_PRISM_PUBLIC_MODE=1` on public instances
-  unless you deliberately want to accept users' keys.
+- `MONERO_PRISM_DISABLE_TOOLS=1` removes all tool routes, forms and links.
+  Public mode defaults to this setting. An explicit `0` enables all tools.
 - Only a private view key or a transaction private key is ever requested.
   Never enter a seed, mnemonic, or private spend key.
+
+## Inspect address
+
+Prism checks the address checksum on the explorer server and displays the
+network, address type, public keys and integrated payment ID when present.
+It does not send the address to the daemon.
+
+## Check key image
+
+Submit a 64-character hexadecimal key image. Prism sends it to the node's
+`is_key_image_spent` endpoint. The node can report a confirmed spend, a pool
+spend, or no known spend. This check does not establish ownership.
 
 ## Decode outputs
 
@@ -35,6 +46,10 @@ against its commitment. For an integrated address the encrypted short payment ID
 must also match. A main key can prove standard outputs in a mixed transaction;
 to check additional outputs, append one 64-character hex key per additional
 public key in order. A match in the mempool does not imply confirmation.
+
+Print a successful check or save it as a PDF from the browser. The receipt
+includes the check time, address, transaction hash, amounts and confirmation
+status. It records a server-side result and contains no private key.
 
 ## Inspect raw transaction
 

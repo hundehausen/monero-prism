@@ -3,6 +3,7 @@ use crate::config::VERSION;
 use crate::format::{difficulty_value, format_hashrate, format_xmr, valid_hash};
 use crate::rpc::{BlockRef, RpcError};
 use crate::state::AppState;
+use crate::stats::{Window, WindowError};
 use crate::views::VersionView;
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -10,6 +11,16 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+mod spec;
+
+impl From<WindowError> for ApiError {
+    fn from(error: WindowError) -> Self {
+        match error {
+            WindowError::Invalid(msg) => Self::bad(msg),
+            WindowError::Rpc(e) => Self::from_rpc(&e),
+        }
+    }
+}
 
 pub struct ApiError {
     pub status: StatusCode,
@@ -113,6 +124,156 @@ pub async fn networkinfo(State(state): State<AppState>) -> ApiResult {
     Ok(json_ok(
         serde_json::to_value(net).unwrap_or_else(|_| json!({})),
     ))
+}
+
+pub async fn height(State(state): State<AppState>) -> ApiResult {
+    let info = state
+        .rpc
+        .get_info()
+        .await
+        .map_err(|e| ApiError::from_rpc(&e))?;
+    Ok(json_ok(
+        json!({"height":chain::top_height(&info),"hash":info.top_block_hash,"network":chain::network_name(&info)}),
+    ))
+}
+
+pub async fn tx_status(State(state): State<AppState>, Path(hash): Path<String>) -> ApiResult {
+    let hash = validate_tx_hash(&hash)?;
+    let tx = state
+        .rpc
+        .get_tx(&hash)
+        .await
+        .map_err(|e| ApiError::from_rpc(&e))?;
+    let pool = tx.in_pool == Some(true);
+    let height = tx.block_height.filter(|_| !pool);
+    let confirmations = match (pool, tx.confirmations, height) {
+        (true, _, _) => Some(0),
+        (_, None, Some(h)) => state
+            .rpc
+            .get_info()
+            .await
+            .ok()
+            .and_then(|i| i.height.checked_sub(h)),
+        (_, count, _) => count,
+    };
+    Ok(json_ok(
+        json!({"hash":hash,"in_pool":tx.in_pool,"block_height":height,"confirmations":confirmations,"double_spend_seen":tx.double_spend_seen}),
+    ))
+}
+
+pub async fn rings(State(state): State<AppState>, Path(hash): Path<String>) -> ApiResult {
+    let hash = validate_tx_hash(&hash)?;
+    let tx = chain::tx_detail(&state, &hash)
+        .await
+        .map_err(|e| ApiError::from_rpc(&e))?;
+    let mined = tx.block_height.filter(|_| !tx.in_pool);
+    let inputs: Vec<_> = tx.inputs.iter().enumerate().filter(|(_,i)| !i.coinbase).map(|(index,i)| {
+        let ages: Vec<_> = i.ring_members.iter().map(|m| mined.and_then(|h|h.checked_sub(m.height?))).collect();
+        json!({"input":index,"indices":i.ring_indices,"members":i.ring_members,"age_blocks_at_inclusion":ages})
+    }).collect();
+    Ok(json_ok(
+        json!({"hash":hash,"block_height":mined,"available":tx.ring_lookup_available,"note":tx.ring_lookup_note,"inputs":inputs}),
+    ))
+}
+
+pub async fn stats(
+    State(state): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult {
+    let w = Window::load(&state, &q).await?;
+    Ok(json_ok(json!(w.summary())))
+}
+
+pub async fn charts(
+    State(state): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult {
+    let w = Window::load(&state, &q).await?;
+    let points: Vec<_> = w.headers.iter().enumerate().map(|(i,h)| {
+        let difficulty = difficulty_value(&h.wide_difficulty,h.difficulty);
+        let target = match (h.major_version,w.info.target) { (1,_)=>60, (_,0)=>120, (_,s)=>s };
+        let delta = i.checked_sub(1).map(|j| w.headers[j].timestamp)
+            .filter(|&t| t > 0).and_then(|t|h.timestamp.checked_sub(t));
+        json!({"height":h.height,"timestamp":h.timestamp,"interval_seconds":delta,"difficulty":difficulty.to_string(),
+            "target_seconds":target,"hashrate_hps":(difficulty/u128::from(target)).to_string(),
+            "transactions":h.num_txes,"size":h.block_size,"weight":h.block_weight,"reward_xmr":format_xmr(h.reward.into())})
+    }).collect();
+    Ok(json_ok(json!({"summary":w.summary(),"points":points})))
+}
+
+pub async fn csv(
+    State(state): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult {
+    use std::fmt::Write;
+    let w = Window::load(&state, &q).await?;
+    let mut data = String::from(
+        "height,timestamp,difficulty,transactions,block_size,block_weight,reward_xmr\r\n",
+    );
+    for h in w.headers.iter() {
+        write!(
+            data,
+            "{},{},{},{},{},{},{}\r\n",
+            h.height,
+            h.timestamp,
+            difficulty_value(&h.wide_difficulty, h.difficulty),
+            h.num_txes,
+            h.block_size,
+            h.block_weight,
+            format_xmr(h.reward.into())
+        )
+        .unwrap();
+    }
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"blocks.csv\"",
+            ),
+        ],
+        data,
+    )
+        .into_response())
+}
+
+pub async fn emission(State(state): State<AppState>) -> ApiResult {
+    let info = state
+        .rpc
+        .get_info()
+        .await
+        .map_err(|e| ApiError::from_rpc(&e))?;
+    Ok(json_ok(json!(crate::stats::emission(&state, &info).await)))
+}
+
+pub async fn capabilities(State(state): State<AppState>) -> ApiResult {
+    Ok(json_ok(
+        json!({"api":"v1","version":VERSION,"tools":!state.cfg.disable_tools,
+        "mempool_times":!state.cfg.hide_mempool_times,"mempool_page_size":chain::MAX_MEMPOOL_TXS,
+        "chart_windows":crate::stats::RANGES,"private_search":true,"csv":true}),
+    ))
+}
+
+pub async fn fees(
+    State(state): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult {
+    let weight = crate::fees::weight(q.get("weight")).map_err(ApiError::bad)?;
+    let fee = state
+        .rpc
+        .get_fee_estimate()
+        .await
+        .map_err(|e| ApiError::from_rpc(&e))?;
+    let tiers:Vec<_> = crate::fees::quotes(&fee,weight).into_iter().map(|(name,rate,total)| {
+        json!({"priority":name,"rate_atomic":rate.to_string(),"fee_atomic":total.to_string(),"fee_xmr":format_xmr(total)})
+    }).collect();
+    Ok(json_ok(
+        json!({"weight":weight,"quantization_mask":fee.quantization_mask.to_string(),"tiers":tiers}),
+    ))
+}
+
+pub async fn openapi(State(state): State<AppState>) -> ApiResult {
+    Ok(json_ok(spec::document(state.cfg.hide_mempool_times)))
 }
 
 pub async fn feeestimate(State(state): State<AppState>) -> ApiResult {
@@ -329,7 +490,9 @@ pub async fn mempool(
             "invalid sort, order or hexadecimal hash prefix",
         ));
     }
-    let view = chain::mempool_view(&state, sort, order, filter)
+    let page = usize::try_from(parse_u64(&q, "page")?.unwrap_or_default())
+        .map_err(|_| ApiError::bad("invalid page"))?;
+    let view = chain::mempool_view(&state, sort, order, filter, page)
         .await
         .map_err(|e| ApiError::from_rpc(&e))?;
     let txs: Vec<Value> = view
@@ -352,6 +515,8 @@ pub async fn mempool(
     }
     Ok(json_ok(json!({
         "stats": stats,
+        "page": page,
+        "pages": view.matched_hashes.div_ceil(chain::MAX_MEMPOOL_TXS),
         "total_hashes": view.total_hashes,
         "matched_hashes": view.matched_hashes,
         "fetched_txs": view.fetched_txs,
@@ -415,7 +580,7 @@ pub async fn search(State(state): State<AppState>, Path(query): Path<String>) ->
             serde_json::to_value(result).unwrap_or_else(|_| json!({})),
         )),
         None => Err(ApiError::not_found(
-            "no matching block height, block hash, or transaction hash",
+            "no matching UTC date, block height, block hash, or transaction hash",
         )),
     }
 }

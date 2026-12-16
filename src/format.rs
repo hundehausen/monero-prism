@@ -93,6 +93,33 @@ pub fn format_utc(ts: u64) -> String {
     format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}:{ss:02} UTC")
 }
 
+pub fn parse_utc(input: &str) -> Option<u64> {
+    let s = input.strip_suffix('Z').unwrap_or(input);
+    if !s.is_ascii() || !matches!(s.len(), 10 | 16 | 19) {
+        return None;
+    }
+    let mut normalized = s.replace('T', " ");
+    match s.len() {
+        10 => normalized.push_str(" 00:00:00"),
+        16 => normalized.push_str(":00"),
+        _ => {}
+    }
+    let year = normalized[..4].parse::<u64>().ok()?;
+    let month = normalized[5..7].parse::<u64>().ok()?;
+    let day = normalized[8..10].parse::<u64>().ok()?;
+    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let y = year - u64::from(month < 3);
+    let m = (month + 9) % 12;
+    let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + day - 1 - 719468;
+    let seconds = days * 86400
+        + normalized[11..13].parse::<u64>().ok()? * 3600
+        + normalized[14..16].parse::<u64>().ok()? * 60
+        + normalized[17..].parse::<u64>().ok()?;
+    (format_utc(seconds) == format!("{normalized} UTC")).then_some(seconds)
+}
+
 pub fn commas(n: u128) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
@@ -188,6 +215,11 @@ mod tests {
 
     #[test]
     fn formats_xmr_and_dates() {
+        assert_eq!(parse_utc("1970-01-01"), Some(0));
+        assert_eq!(parse_utc("2026-12-14T17:56:12Z"), Some(1_797_270_972));
+        assert!(parse_utc("2023-02-29").is_none());
+        assert!(parse_utc("2024-02-29").is_some());
+        assert!(parse_utc("2024-02-29T24:00").is_none());
         assert_eq!(format_xmr(0), "0");
         assert_eq!(format_xmr(34_980_000_000_000), "34.98");
         assert_eq!(format_xmr(1), "0.000000000001");

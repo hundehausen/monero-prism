@@ -40,6 +40,8 @@ pub struct Config {
     pub bind: String,
     pub restricted: Option<EndpointConfig>,
     pub unrestricted: Option<EndpointConfig>,
+    pub fallbacks: Vec<EndpointConfig>,
+    pub base_url: Option<String>,
     pub proxy: Option<String>,
     pub cache_bytes: usize,
     pub disable_tools: bool,
@@ -76,6 +78,15 @@ fn env_bool(name: &str) -> bool {
         env_opt(name).map(|v| v.to_ascii_lowercase()).as_deref(),
         Some("1" | "true" | "yes" | "on")
     )
+}
+
+fn tools_disabled(public: bool, value: Option<&str>) -> Result<bool, String> {
+    match value.map(str::to_ascii_lowercase).as_deref() {
+        None => Ok(public),
+        Some("1" | "true" | "yes" | "on") => Ok(true),
+        Some("0" | "false" | "no" | "off") => Ok(false),
+        _ => Err("MONERO_PRISM_DISABLE_TOOLS must be true or false".into()),
+    }
 }
 
 fn normalize_url(raw: &str) -> Result<String, String> {
@@ -134,6 +145,26 @@ impl Config {
         let endpoint = |raw: String| normalize_url(&raw).map(|url| EndpointConfig { url });
         let restricted = restricted_raw.map(endpoint).transpose()?;
         let unrestricted = unrestricted_raw.map(endpoint).transpose()?;
+        let fallbacks = env_opt("MONEROD_FALLBACK_URLS")
+            .into_iter()
+            .flat_map(|urls| urls.split(',').map(str::to_owned).collect::<Vec<_>>())
+            .map(endpoint)
+            .collect::<Result<Vec<_>, _>>()?;
+        if fallbacks.len() > 3 {
+            return Err("Configure at most three MONEROD_FALLBACK_URLS".into());
+        }
+        let base_url = env_opt("MONERO_PRISM_BASE_URL")
+            .map(|v| normalize_url(&v))
+            .transpose()?;
+        if base_url
+            .as_ref()
+            .is_some_and(|url| url.contains(['?', '#']) || url.len() > 512)
+        {
+            return Err(
+                "MONERO_PRISM_BASE_URL must be a short HTTP(S) URL without a query or fragment"
+                    .into(),
+            );
+        }
 
         let proxy = env_opt("MONEROD_PROXY");
         if let Some(p) = &proxy {
@@ -168,11 +199,16 @@ impl Config {
             bind,
             restricted,
             unrestricted,
+            fallbacks,
+            base_url,
             proxy,
             cache_bytes: cache_mib
                 .checked_mul(1024 * 1024)
                 .ok_or("MONERO_PRISM_CACHE_MIB is too large")?,
-            disable_tools: env_bool("MONERO_PRISM_DISABLE_TOOLS"),
+            disable_tools: tools_disabled(
+                public_mode,
+                env_opt("MONERO_PRISM_DISABLE_TOOLS").as_deref(),
+            )?,
             public_mode,
             hide_mempool_times,
             max_concurrency,
@@ -203,4 +239,12 @@ impl Config {
             self.unrestricted.as_ref().or(self.restricted.as_ref())
         }
     }
+}
+
+#[test]
+fn public_tools_require_explicit_opt_in() {
+    assert!(tools_disabled(true, None).unwrap());
+    assert!(!tools_disabled(true, Some("false")).unwrap());
+    assert!(!tools_disabled(false, None).unwrap());
+    assert!(tools_disabled(true, Some("typo")).is_err());
 }

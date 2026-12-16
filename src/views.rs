@@ -208,6 +208,7 @@ pub struct MempoolTxView {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct MempoolView {
+    pub page: usize,
     pub matched_hashes: usize,
     pub stats: PoolStats,
     pub total_hashes: usize,

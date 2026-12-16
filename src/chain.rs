@@ -358,14 +358,24 @@ fn minimal_tx_detail(rpc: &TxRpc, note: String) -> TxDetail {
 pub async fn tx_detail(state: &AppState, hash: &str) -> Result<TxDetail, RpcError> {
     let rpc_tx = state.rpc.get_tx(hash).await?;
     let info = state.rpc.get_info().await?;
+    let confirmations = rpc_tx.confirmations.or_else(|| {
+        if rpc_tx.in_pool == Some(true) {
+            return None;
+        }
+        info.height
+            .checked_sub(rpc_tx.block_height?)
+            .filter(|n| *n > 0)
+    });
     let parsed = match crypto::parse_tx_rpc(&rpc_tx) {
         Ok(p) => p,
         Err(_) => {
-            return Ok(minimal_tx_detail(
+            let mut detail = minimal_tx_detail(
                 &rpc_tx,
                 "Transaction details are unavailable on this node (it may be a pruned node)."
                     .into(),
-            ));
+            );
+            detail.confirmations = confirmations;
+            return Ok(detail);
         }
     };
 
@@ -417,7 +427,7 @@ pub async fn tx_detail(state: &AppState, hash: &str) -> Result<TxDetail, RpcErro
     detail.block_height = rpc_tx.block_height;
     detail.block_timestamp = rpc_tx.block_timestamp;
     detail.timestamp_utc = detail.block_timestamp.map(format_utc);
-    detail.confirmations = rpc_tx.confirmations;
+    detail.confirmations = confirmations;
     detail.ring_lookup_available = outs.is_some();
     detail.ring_lookup_note = ring_note;
     if detail.hash.is_empty() {
@@ -452,8 +462,12 @@ pub struct MempoolBase {
     pub warning: Option<String>,
 }
 
-pub async fn mempool_base(state: &AppState, filter: &str) -> Result<Arc<MempoolBase>, RpcError> {
-    let cacheable = filter.is_empty();
+pub async fn mempool_base(
+    state: &AppState,
+    filter: &str,
+    page: usize,
+) -> Result<Arc<MempoolBase>, RpcError> {
+    let cacheable = filter.is_empty() && page == 0;
     if cacheable && let Some(v) = state.cache.get::<MempoolBase>(&CacheKey::MempoolBase) {
         return Ok(v);
     }
@@ -480,13 +494,18 @@ pub async fn mempool_base(state: &AppState, filter: &str) -> Result<Arc<MempoolB
     let hashes = hashes_res.unwrap_or_default();
     let hide_mempool_times = state.cfg.hide_mempool_times;
     let total_hashes = hashes.len();
-    let mut matches = hashes.iter().filter(|h| h.starts_with(filter));
-    let selected: Vec<String> = matches.by_ref().take(MAX_MEMPOOL_TXS).cloned().collect();
-    let matched_hashes = if filter.is_empty() {
-        total_hashes
-    } else {
-        selected.len() + matches.count()
-    };
+    let offset = page.saturating_mul(MAX_MEMPOOL_TXS);
+    let mut selected = Vec::new();
+    let mut matched_hashes = 0;
+    for hash in hashes.iter().filter(|h| h.starts_with(filter)) {
+        if matched_hashes >= offset && selected.len() < MAX_MEMPOOL_TXS {
+            selected.push(hash.clone());
+        }
+        matched_hashes += 1;
+    }
+    if page > 0 && selected.is_empty() {
+        return Err(RpcError::NotFound);
+    }
     let truncated = matched_hashes > MAX_MEMPOOL_TXS;
     let now = now_unix();
     let mut txs: Vec<MempoolTxView> = vec![];
@@ -592,9 +611,10 @@ pub async fn mempool_view(
     sort: &str,
     order: &str,
     filter: &str,
+    page: usize,
 ) -> Result<MempoolView, RpcError> {
     let filter_norm = filter.trim().to_ascii_lowercase();
-    let base = mempool_base(state, &filter_norm).await?;
+    let base = mempool_base(state, &filter_norm, page).await?;
     let sort_norm = match sort {
         "time" if !state.cfg.hide_mempool_times => "time",
         "fee" | "fee_rate" | "size" => sort,
@@ -632,6 +652,7 @@ pub async fn mempool_view(
     });
 
     Ok(MempoolView {
+        page,
         matched_hashes: base.matched_hashes,
         stats: base.stats.clone(),
         total_hashes: base.total_hashes,
@@ -711,8 +732,48 @@ pub async fn altblocks_view(state: &AppState) -> AltblocksView {
     }
 }
 
+async fn block_at_time(
+    state: &AppState,
+    time: u64,
+    date_only: bool,
+) -> Result<Option<SearchResult>, RpcError> {
+    let info = state.rpc.get_info().await?;
+    // Genesis has a zero timestamp. Miner timestamps can also go backwards,
+    // so finish the bisection with a small scan of neighboring blocks.
+    let tip = top_height(&info);
+    if tip == 0 || time > now_unix() {
+        return Ok(None);
+    }
+    let (mut lo, mut hi) = (1, tip);
+    while hi - lo > 32 {
+        let mid = lo + (hi - lo) / 2;
+        if state.rpc.get_header_by_height(mid).await?.timestamp < time {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    let headers = state
+        .rpc
+        .get_headers_range(lo.saturating_sub(8).max(1), hi.saturating_add(8).min(tip))
+        .await?;
+    let nearest = headers
+        .iter()
+        .filter(|h| h.timestamp > 0 && (!date_only || h.timestamp / 86400 == time / 86400))
+        .min_by_key(|h| h.timestamp.abs_diff(time));
+    Ok(nearest
+        .filter(|h| h.timestamp.abs_diff(time) <= 86400)
+        .map(|h| SearchResult {
+            kind: "block".into(),
+            id: h.height.to_string(),
+        }))
+}
+
 pub async fn search(state: &AppState, query: &str) -> Result<Option<SearchResult>, RpcError> {
     let q = query.trim();
+    if let Some(time) = crate::format::parse_utc(q) {
+        return block_at_time(state, time, q.trim_end_matches('Z').len() == 10).await;
+    }
     if q.is_empty() {
         return Ok(None);
     }
