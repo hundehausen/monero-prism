@@ -14,7 +14,10 @@ mod transaction;
 pub use api::api_docs_page;
 pub use blocks::{altblocks_page, block_page, home_page};
 pub use mempool::mempool_page;
-pub use tools::{decode_result_page, prove_result_page, raw_tx_result_page, tools_page};
+pub use tools::{
+    ToolError, ToolField, ToolForm, ToolValues, decode_result_page, prove_result_page,
+    raw_tx_result_page, tools_error_page, tools_page,
+};
 pub use transaction::tx_page;
 
 use crate::config::VERSION;
@@ -131,7 +134,7 @@ fn layout_with_search(
                 meta name="description" content="A minimal, zero-JavaScript, privacy-first Monero block explorer.";
                 title { (title) " · monero-prism" }
                 link rel="icon" href="/assets/icon.svg" type="image/svg+xml";
-                link rel="stylesheet" href="/static/style.css?v=8";
+                link rel="stylesheet" href="/static/style.css?v=9";
             }
             body {
                 a class="skip" href="#main" { "Skip to content" }

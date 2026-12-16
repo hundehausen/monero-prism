@@ -1,4 +1,4 @@
-use super::{HtmlPage, Node, layout, panel, theme};
+use super::{HtmlPage, Node, ToolError, ToolField, ToolForm, ToolValues, layout, panel, theme};
 use crate::{config::Config, crypto, rpc::GetBlockResult};
 use maud::{Html, html};
 use qrcodegen::{QrCode, QrCodeEcc};
@@ -98,18 +98,37 @@ pub fn glossary() -> Html {
     }
 }
 
-pub fn inspectors() -> Html {
+pub fn inspectors(values: &ToolValues, error: Option<&ToolError>) -> Html {
+    let address_error = error.and_then(|e| e.field_message(ToolField::AddressInput));
+    let address_form_error = error.and_then(|e| e.form_message(ToolForm::Address));
+    let key_image_error = error.and_then(|e| e.field_message(ToolField::KeyImage));
+    let key_image_form_error = error.and_then(|e| e.form_message(ToolForm::KeyImage));
     html! {
         div class="charts" {
             @for (path,name,title,help) in [
                 ("address","address","Inspect address","Check the network, type and checksum here on the server."),
                 ("key-image","key_image","Check key image","The node receives the key image and checks the chain and mempool.")
             ] {
+                @let is_address = path == "address";
+                @let field_error = if is_address { address_error } else { key_image_error };
+                @let form_error = if is_address { address_form_error } else { key_image_form_error };
+                @let value = if is_address { &values.address } else { &values.key_image };
+                @let input_id = if is_address { "tool-address" } else { "tool-key-image" };
+                @let error_id = if is_address { "tool-address-error" } else { "tool-key-image-error" };
                 section class="panel" {
                     h2 { (title) }
                     p class="small muted" { (help) }
                     form class="tool-form" method="post" action=(theme::link(format!("/tools/{path}"))) autocomplete="off" {
-                        input type="text" name=(name) aria-label=(title) required spellcheck="false" maxlength="106";
+                        @if let Some(message) = form_error {
+                            p class="notice warn" role="alert" tabindex="-1" autofocus { (message) }
+                        }
+                        input id=(input_id) type="text" name=(name) value=(value) aria-label=(title) required spellcheck="false" maxlength="106"
+                            autofocus[field_error.is_some()]
+                            aria-invalid=[field_error.map(|_| "true")]
+                            aria-describedby=[field_error.map(|_| error_id)];
+                        @if let Some(message) = field_error {
+                            p id=(error_id) class="field-error" role="alert" { (message) }
+                        }
                         button type="submit" { (title) }
                     }
                 }

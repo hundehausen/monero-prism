@@ -478,20 +478,58 @@ pub fn address_type_label(addr_type: AddressType) -> &'static str {
 pub fn parse_address(input: &str) -> Result<Address, String> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        return Err("address is required".into());
+        return Err("Enter a Monero address.".into());
     }
-    Address::from_str(trimmed).map_err(|_| "invalid Monero address".to_string())
+    Address::from_str(trimmed).map_err(|error| {
+        use monero::util::address::Error as AddressError;
+        match error {
+            AddressError::InvalidChecksum => {
+                "That address checksum is invalid. Check for typos or a missing character.".into()
+            }
+            AddressError::InvalidMagicByte => {
+                "That address prefix is not a valid Monero standard, subaddress, or integrated address.".into()
+            }
+            AddressError::InvalidPaymentId => {
+                "That integrated address has an invalid payment ID.".into()
+            }
+            AddressError::InvalidFormat => {
+                "That address is invalid: its public keys could not be decoded.".into()
+            }
+            AddressError::Encoding(_) => {
+                "That address is too short or too long. Paste the complete address.".into()
+            }
+            AddressError::Base58(_) => {
+                "That address contains an invalid character or has an invalid length.".into()
+            }
+            _ => "That address is not valid.".into(),
+        }
+    })
 }
 
-fn secret_bytes(input: &str) -> Result<Zeroizing<Vec<u8>>, String> {
+fn secret_bytes(input: &str, label: &str) -> Result<Zeroizing<Vec<u8>>, String> {
     let mut clean = Zeroizing::new(String::with_capacity(input.len()));
     clean.extend(input.chars().filter(|c| !c.is_whitespace()));
     let hex = clean
         .strip_prefix("0x")
         .or_else(|| clean.strip_prefix("0X"))
         .unwrap_or(&clean);
+    if hex.is_empty() {
+        return Err(format!("Enter the {label}."));
+    }
+    if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!(
+            "The {label} can only contain hexadecimal characters (0–9, a–f)."
+        ));
+    }
+    if !hex.len().is_multiple_of(2) {
+        return Err(format!(
+            "The {label} must have an even number of hexadecimal characters (you entered {}).",
+            hex.chars().count()
+        ));
+    }
     let mut bytes = Zeroizing::new(vec![0; hex.len() / 2]);
-    hex::decode_to_slice(hex, &mut bytes).map_err(|_| "key must be hexadecimal")?;
+    hex::decode_to_slice(hex, &mut bytes)
+        .map_err(|_| format!("The {label} is not valid hexadecimal."))?;
     Ok(bytes)
 }
 
@@ -520,13 +558,48 @@ impl Drop for Derivation {
 }
 
 pub fn parse_private_key(input: &str) -> Result<SecretKey, String> {
-    let bytes = secret_bytes(input)?;
+    let bytes = secret_bytes(input, "private view key")?;
     if bytes.len() != 32 {
-        return Err("private key must be 64 hex characters".into());
+        return Err(format!(
+            "The private view key must be 64 hexadecimal characters (you entered {}).",
+            bytes.len() * 2
+        ));
     }
     PrivateKey::from_slice(&bytes)
         .map(SecretKey)
-        .map_err(|_| "invalid private key scalar".to_string())
+        .map_err(|_| "The private view key is not a valid Monero private key.".to_string())
+}
+
+fn parse_tx_keys(input: &str) -> Result<Vec<SecretKey>, String> {
+    let bytes = secret_bytes(input, "transaction key")?;
+    if !bytes.len().is_multiple_of(32) {
+        return Err(format!(
+            "A transaction key must be 64 hexadecimal characters, or a multiple of 64 for additional keys (you entered {}).",
+            bytes.len() * 2
+        ));
+    }
+    let key_count = bytes.len() / 32;
+    if key_count == 0 {
+        return Err("Enter the transaction key.".into());
+    }
+    if key_count > 257 {
+        return Err("Too many transaction keys were supplied (maximum 257).".into());
+    }
+    let mut keys = Vec::with_capacity(key_count);
+    for (index, chunk) in bytes.as_chunks::<32>().0.iter().enumerate() {
+        let key = PrivateKey::from_slice(chunk).map_err(|_| {
+            format!(
+                "Transaction key {} is not a valid Monero private key.",
+                index + 1
+            )
+        })?;
+        keys.push(SecretKey(key));
+    }
+    Ok(keys)
+}
+
+pub fn validate_tx_key_format(input: &str) -> Result<(), String> {
+    parse_tx_keys(input).map(|_| ())
 }
 
 fn integrated_id_matches(
@@ -605,35 +678,55 @@ fn decrypt_amount(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecodeOutputsError {
+    Address(String),
+    ViewKey(String),
+    Transaction(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProvePaymentError {
+    Address(String),
+    TxKey(String),
+    Transaction(String),
+}
+
 pub fn decode_outputs(
     parsed: &ParsedTx,
     tx_hash: &str,
     address: &Address,
     view_key: &PrivateKey,
     expected_network: Network,
-) -> Result<DecodeResult, String> {
+) -> Result<DecodeResult, DecodeOutputsError> {
     if address.network != expected_network {
-        return Err(format!(
-            "address is for {}, but this node is on {}",
+        return Err(DecodeOutputsError::Address(format!(
+            "Address is for {}, but this node is on {}.",
             network_label(address.network),
             network_label(expected_network)
-        ));
+        )));
     }
     match address.addr_type {
         AddressType::Standard | AddressType::Integrated(_) => {
             if PublicKey::from_private_key(view_key) != address.public_view {
-                return Err("private view key does not match the supplied address".into());
+                return Err(DecodeOutputsError::ViewKey(
+                    "That private view key does not match the supplied address.".into(),
+                ));
             }
         }
         AddressType::SubAddress => {
             if view_key * &address.public_spend != address.public_view {
-                return Err("subaddresses require the account's root private view key".into());
+                return Err(DecodeOutputsError::ViewKey(
+                    "Subaddresses require the account's root private view key.".into(),
+                ));
             }
         }
     }
     let tx = &parsed.tx;
     if tx.prefix.inputs.len() > MAX_INPUTS || tx.prefix.outputs.len() > MAX_OUTPUTS {
-        return Err("transaction is too large to check".into());
+        return Err(DecodeOutputsError::Transaction(
+            "Transaction is too large to check.".into(),
+        ));
     }
     let extra = tx.prefix.extra.try_parse();
     let tx_pubkey = extra.tx_pubkey();
@@ -641,7 +734,9 @@ pub fn decode_outputs(
     let sig = tx.rct_signatures.sig.as_ref();
     let plain = plain_amounts(&tx.prefix, sig);
     if tx_pubkey.is_none() && !plain && additional.is_empty() {
-        return Err("No transaction public key to check output ownership.".into());
+        return Err(DecodeOutputsError::Transaction(
+            "Transaction has no public key to check output ownership.".into(),
+        ));
     }
     let pair = SecretPair(ViewPair {
         view: *view_key,
@@ -715,53 +810,49 @@ pub fn prove_payment(
     address: &Address,
     tx_key_hex: &str,
     expected_network: Network,
-) -> Result<ProveResult, String> {
+) -> Result<ProveResult, ProvePaymentError> {
     if address.network != expected_network {
-        return Err(format!(
-            "address is for {}, but this node is on {}",
+        return Err(ProvePaymentError::Address(format!(
+            "Address is for {}, but this node is on {}.",
             network_label(address.network),
             network_label(expected_network)
-        ));
+        )));
     }
     let tx = &parsed.tx;
     if tx.prefix.inputs.len() > MAX_INPUTS || tx.prefix.outputs.len() > MAX_OUTPUTS {
-        return Err("transaction is too large to check".into());
+        return Err(ProvePaymentError::Transaction(
+            "Transaction is too large to check.".into(),
+        ));
     }
     let extra = tx.prefix.extra.try_parse();
-    let tx_pubkey = extra
-        .tx_pubkey()
-        .ok_or_else(|| "No transaction public key to verify against. Public amounts are shown on the transaction page.".to_string())?;
+    let tx_pubkey = extra.tx_pubkey().ok_or_else(|| {
+        ProvePaymentError::Transaction(
+            "Transaction has no public key to verify against. Public amounts are shown on the transaction page."
+                .into(),
+        )
+    })?;
     let additional = extra.tx_additional_pubkeys().unwrap_or_default();
 
-    let bytes = secret_bytes(tx_key_hex)?;
-    if bytes.is_empty() || bytes.len() % 32 != 0 {
-        return Err("transaction key must be one or more 32-byte keys in hex".into());
-    }
-    let key_count = bytes.len() / 32;
-    if key_count > 257 {
-        return Err("too many transaction keys supplied".into());
-    }
-    let mut keys = Vec::with_capacity(key_count);
-    for chunk in bytes.as_chunks::<32>().0 {
-        keys.push(SecretKey(
-            PrivateKey::from_slice(chunk).map_err(|_| "invalid transaction key".to_string())?,
-        ));
-    }
+    let keys = parse_tx_keys(tx_key_hex).map_err(ProvePaymentError::TxKey)?;
     if keys.len() != 1 && keys.len() != additional.len() + 1 {
         if additional.is_empty() {
-            return Err("transaction key must be a single 32-byte private key".into());
+            return Err(ProvePaymentError::TxKey(
+                "Transaction key must be a single 32-byte private key.".into(),
+            ));
         }
-        return Err(format!(
-            "this transaction has {} additional tx public keys; paste the main tx key followed by one key per additional public key as concatenated hex ({} keys of 64 hex characters)",
-            additional.len(),
-            additional.len() + 1
-        ));
+        return Err(ProvePaymentError::TxKey(format!(
+            "This transaction needs {} transaction keys: the main key followed by one key for each additional public key, as concatenated hex (you supplied {}).",
+            additional.len() + 1,
+            keys.len()
+        )));
     }
     if PublicKey::from_private_key(&keys[0].0) != tx_pubkey
         && !(matches!(address.addr_type, AddressType::SubAddress)
             && keys[0].0 * &address.public_spend == tx_pubkey)
     {
-        return Err("transaction key does not match this transaction's public key".into());
+        return Err(ProvePaymentError::TxKey(
+            "That transaction private key does not match this transaction's public key.".into(),
+        ));
     }
 
     let main_vp = SecretPair(ViewPair {
@@ -798,14 +889,20 @@ pub fn prove_payment(
                 _ => PublicKey::from_private_key(&key.0),
             };
             if expected != *public {
-                return Err("additional transaction key does not match".into());
+                return Err(ProvePaymentError::TxKey(
+                    "An additional transaction key does not match this transaction.".into(),
+                ));
             }
             &extra_vp.0
         } else {
             continue;
         };
-        let amount = decrypt_amount(tx, vp, &address.public_view, i, out, plain)
-            .ok_or_else(|| "matched output could not be decrypted and verified".to_string())?;
+        let amount =
+            decrypt_amount(tx, vp, &address.public_view, i, out, plain).ok_or_else(|| {
+                ProvePaymentError::Transaction(
+                    "A matched output could not be decrypted and verified.".into(),
+                )
+            })?;
         total = total.saturating_add(amount as u128);
         outputs.push(ProveOutput {
             index: i as u32,
@@ -816,10 +913,10 @@ pub fn prove_payment(
     }
 
     if outputs.is_empty() && keys.len() == 1 && !additional.is_empty() {
-        return Err(
-            "No main-key match. Include the additional transaction keys to check all outputs."
+        return Err(ProvePaymentError::TxKey(
+            "No outputs matched the main transaction key. Include the additional transaction keys to check all outputs."
                 .into(),
-        );
+        ));
     }
     let payment_id_matches = integrated_id_matches(address, tx, &main_gen.0);
     Ok(ProveResult {
@@ -841,13 +938,37 @@ pub fn prove_payment(
 }
 
 pub fn inspect_raw_tx(raw_hex: &str) -> Result<TxDetail, String> {
-    let parsed = parse_tx_hex(raw_hex)?;
+    let raw = raw_hex.trim();
+    if raw.is_empty() {
+        return Err("Enter raw transaction hex.".into());
+    }
+    let parsed = parse_tx_hex(raw).map_err(|message| match message.as_str() {
+        "empty hex input" | "empty transaction data" => "Enter raw transaction hex.".into(),
+        "input contains non-hexadecimal characters" | "invalid hex input" => {
+            "Raw transaction hex contains non-hexadecimal characters.".into()
+        }
+        "hex input has an odd number of characters" => {
+            "Raw transaction hex has an odd number of characters.".into()
+        }
+        "could not decode transaction prefix" => {
+            "Could not decode a transaction from this hex. Check that you pasted the complete signed transaction."
+                .into()
+        }
+        "could not decode RingCT base" => {
+            "Could not decode the RingCT data in this transaction.".into()
+        }
+        "unexpected trailing transaction data" => {
+            "Raw transaction hex has extra data after the transaction. Paste only one transaction."
+                .into()
+        }
+        _ => format!("Could not decode raw transaction: {message}."),
+    })?;
     if parsed.partial {
-        return Err("could not decode a complete signed transaction".into());
+        return Err("Could not decode a complete signed transaction; this looks like a pruned or incomplete transaction.".into());
     }
     let hash = parsed
         .hash_hex()
-        .ok_or_else(|| "could not compute transaction hash".to_string())?;
+        .ok_or_else(|| "Could not compute the transaction hash.".to_string())?;
     let mut detail = build_tx_detail(&parsed, None, None, 0);
     detail.hash = hash;
     Ok(detail)

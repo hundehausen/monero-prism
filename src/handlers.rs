@@ -2,6 +2,7 @@ use crate::chain;
 use crate::crypto;
 use crate::design;
 use crate::design::theme;
+use crate::design::{ToolError, ToolField, ToolForm, ToolValues};
 use crate::format::valid_hash;
 use crate::rpc::{BlockRef, RpcError};
 use crate::state::AppState;
@@ -16,24 +17,19 @@ use zeroize::Zeroize;
 const STYLE_CSS: &str = include_str!("../static/style.css");
 const ICON_SVG: &str = include_str!("../assets/icon.svg");
 
-fn rpc_error_page(state: &AppState, e: &RpcError) -> design::HtmlPage {
-    let tools = !state.cfg.disable_tools;
+fn rpc_error_parts(state: &AppState, e: &RpcError) -> (StatusCode, &'static str, &'static str) {
     match e {
-        RpcError::Busy => design::error_page(
+        RpcError::Busy => (
             StatusCode::SERVICE_UNAVAILABLE,
             "Daemon busy",
             "Try again shortly.",
-            None,
-            tools,
         ),
-        RpcError::NotFound => design::error_page(
+        RpcError::NotFound => (
             StatusCode::NOT_FOUND,
             "Not found",
             "That block or transaction was not found on this node.",
-            None,
-            tools,
         ),
-        RpcError::Unsupported => design::error_page(
+        RpcError::Unsupported => (
             StatusCode::SERVICE_UNAVAILABLE,
             "Not available on this daemon",
             if state.cfg.public_mode {
@@ -41,27 +37,26 @@ fn rpc_error_page(state: &AppState, e: &RpcError) -> design::HtmlPage {
             } else {
                 "This page needs an RPC method that the connected daemon does not expose. If this node only exposes restricted RPC, configure MONEROD_UNRESTRICTED_URL to enable it."
             },
-            None,
-            tools,
         ),
         RpcError::Unreachable
         | RpcError::Timeout
         | RpcError::Http(_)
-        | RpcError::ResponseTooLarge => design::error_page(
+        | RpcError::ResponseTooLarge => (
             StatusCode::BAD_GATEWAY,
             "Daemon unavailable",
             "The Monero daemon could not be reached or returned unusable data. Try again in a moment.",
-            None,
-            tools,
         ),
-        _ => design::error_page(
+        _ => (
             StatusCode::BAD_GATEWAY,
             "Daemon error",
             "The Monero daemon returned an error while answering this request.",
-            None,
-            tools,
         ),
     }
+}
+
+fn rpc_error_page(state: &AppState, e: &RpcError) -> design::HtmlPage {
+    let (status, title, message) = rpc_error_parts(state, e);
+    design::error_page(status, title, message, None, !state.cfg.disable_tools)
 }
 
 fn bad_page(state: &AppState, title: &str, message: &str) -> design::HtmlPage {
@@ -194,13 +189,27 @@ fn parse_block_ref_input(id: &str) -> Result<BlockRef, String> {
     Err("block id must be a decimal height or a 64-character block hash".into())
 }
 
-fn parse_tx_hash_input(hash: &str) -> Result<String, String> {
-    let t = hash.trim();
-    if valid_hash(t) {
-        Ok(t.to_ascii_lowercase())
-    } else {
-        Err("transaction hash must be 64 hexadecimal characters".into())
+fn parse_64_hex_input(input: &str, label: &str) -> Result<String, String> {
+    let t = input.trim();
+    if t.is_empty() {
+        return Err(format!("Enter a {label}."));
     }
+    if !t.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!(
+            "A {label} can only contain hexadecimal characters (0–9, a–f)."
+        ));
+    }
+    if t.len() != 64 {
+        return Err(format!(
+            "A {label} must be 64 hexadecimal characters (you entered {}).",
+            t.chars().count()
+        ));
+    }
+    Ok(t.to_ascii_lowercase())
+}
+
+fn parse_tx_hash_input(hash: &str) -> Result<String, String> {
+    parse_64_hex_input(hash, "transaction hash")
 }
 
 pub async fn page_block(State(state): State<AppState>, Path(id): Path<String>) -> Response {
@@ -585,33 +594,92 @@ pub async fn share(
 
 pub async fn post_address(
     State(state): State<AppState>,
-    Form(form): Form<HashMap<String, String>>,
-) -> design::HtmlPage {
-    let Ok(addr) = crypto::parse_address(form.get("address").map_or("", String::as_str)) else {
-        return bad_page(
-            &state,
-            "Invalid Monero address",
-            "Check the length, characters and checksum.",
-        );
+    payload: Result<Form<HashMap<String, String>>, FormRejection>,
+) -> Response {
+    let Form(form) = match payload {
+        Ok(form) => form,
+        Err(rej) => {
+            let failure = ToolFailure::on_form(
+                form_status(rej.status()),
+                "The form could not be read. Check that the field is present and fits within the request size limit.",
+            );
+            return tool_failure_response(
+                &state,
+                ToolForm::Address,
+                ToolValues::default(),
+                failure,
+            )
+            .await;
+        }
     };
-    design::explore::address(&addr, current_node(&state).await)
+    let address = form.get("address").cloned().unwrap_or_default();
+    match crypto::parse_address(&address) {
+        Ok(addr) => design::explore::address(&addr, current_node(&state).await).into_response(),
+        Err(message) => {
+            let values = ToolValues {
+                address,
+                ..Default::default()
+            };
+            tool_failure_response(
+                &state,
+                ToolForm::Address,
+                values,
+                ToolFailure::at_field(ToolField::AddressInput, message),
+            )
+            .await
+        }
+    }
 }
 
 pub async fn post_image(
     State(state): State<AppState>,
-    Form(form): Form<HashMap<String, String>>,
-) -> design::HtmlPage {
-    let image = form.get("key_image").map_or("", String::as_str).trim();
-    if !valid_hash(image) {
-        return bad_page(
-            &state,
-            "Invalid key image",
-            "Enter a 64-character hexadecimal key image.",
-        );
-    }
-    match state.rpc.key_image_status(image).await {
-        Ok(status) => design::explore::image(image, status, current_node(&state).await),
-        Err(e) => rpc_error_page(&state, &e),
+    payload: Result<Form<HashMap<String, String>>, FormRejection>,
+) -> Response {
+    let Form(form) = match payload {
+        Ok(form) => form,
+        Err(rej) => {
+            let failure = ToolFailure::on_form(
+                form_status(rej.status()),
+                "The form could not be read. Check that the field is present and fits within the request size limit.",
+            );
+            return tool_failure_response(
+                &state,
+                ToolForm::KeyImage,
+                ToolValues::default(),
+                failure,
+            )
+            .await;
+        }
+    };
+    let key_image = form.get("key_image").cloned().unwrap_or_default();
+    let image = match parse_64_hex_input(&key_image, "key image") {
+        Ok(image) => image,
+        Err(message) => {
+            let values = ToolValues {
+                key_image,
+                ..Default::default()
+            };
+            return tool_failure_response(
+                &state,
+                ToolForm::KeyImage,
+                values,
+                ToolFailure::at_field(ToolField::KeyImage, message),
+            )
+            .await;
+        }
+    };
+    match state.rpc.key_image_status(&image).await {
+        Ok(status) => {
+            design::explore::image(&image, status, current_node(&state).await).into_response()
+        }
+        Err(e) => {
+            let values = ToolValues {
+                key_image,
+                ..Default::default()
+            };
+            let failure = rpc_failure(&state, &e);
+            tool_failure_response(&state, ToolForm::KeyImage, values, failure).await
+        }
     }
 }
 
@@ -650,71 +718,141 @@ pub async fn not_found(State(state): State<AppState>) -> design::HtmlPage {
 
 #[derive(Deserialize)]
 pub struct DecodeForm {
+    #[serde(default)]
     tx_hash: String,
+    #[serde(default)]
     address: String,
+    #[serde(default)]
     view_key: String,
 }
 
 #[derive(Deserialize)]
 pub struct ProveForm {
+    #[serde(default)]
     tx_hash: String,
+    #[serde(default)]
     address: String,
+    #[serde(default)]
     tx_key: String,
 }
 
 #[derive(Deserialize)]
 pub struct RawTxForm {
+    #[serde(default)]
     raw_tx: String,
 }
 
-fn form_rejection_page(state: &AppState, status: StatusCode, message: &str) -> design::HtmlPage {
-    design::error_page(
-        if status.is_client_error() {
-            status
-        } else {
-            StatusCode::BAD_REQUEST
-        },
-        "Could not read form",
-        message,
-        None,
-        !state.cfg.disable_tools,
-    )
+enum ToolFailure {
+    Field {
+        status: StatusCode,
+        field: ToolField,
+        message: String,
+    },
+    Form {
+        status: StatusCode,
+        message: String,
+    },
+}
+
+impl ToolFailure {
+    fn at_field(field: ToolField, message: impl Into<String>) -> Self {
+        Self::at_field_with_status(StatusCode::BAD_REQUEST, field, message)
+    }
+
+    fn at_field_with_status(
+        status: StatusCode,
+        field: ToolField,
+        message: impl Into<String>,
+    ) -> Self {
+        Self::Field {
+            status,
+            field,
+            message: message.into(),
+        }
+    }
+
+    fn on_form(status: StatusCode, message: impl Into<String>) -> Self {
+        Self::Form {
+            status,
+            message: message.into(),
+        }
+    }
+}
+
+fn form_status(status: StatusCode) -> StatusCode {
+    if status.is_client_error() {
+        status
+    } else {
+        StatusCode::BAD_REQUEST
+    }
+}
+
+fn rpc_failure(state: &AppState, error: &RpcError) -> ToolFailure {
+    let (status, title, message) = rpc_error_parts(state, error);
+    ToolFailure::on_form(status, format!("{title}: {message}"))
+}
+
+async fn tool_failure_response(
+    state: &AppState,
+    form: ToolForm,
+    values: ToolValues,
+    failure: ToolFailure,
+) -> Response {
+    let (status, error) = match failure {
+        ToolFailure::Field {
+            status,
+            field,
+            message,
+        } => (status, ToolError::at_field(form, field, message)),
+        ToolFailure::Form { status, message } => (status, ToolError::on_form(form, message)),
+    };
+    let network = current_node(state).await;
+    design::tools_error_page(status, network, &values, &error).into_response()
 }
 
 async fn decode_outputs_inner(
     state: &AppState,
     form: &DecodeForm,
     view_key_input: &str,
-) -> Result<design::HtmlPage, design::HtmlPage> {
+) -> Result<design::HtmlPage, ToolFailure> {
     let tx_hash = parse_tx_hash_input(&form.tx_hash)
-        .map_err(|m| bad_page(state, "Could not decode outputs", &m))?;
+        .map_err(|message| ToolFailure::at_field(ToolField::DecodeTx, message))?;
     let address = crypto::parse_address(&form.address)
-        .map_err(|m| bad_page(state, "Could not decode outputs", &m))?;
+        .map_err(|message| ToolFailure::at_field(ToolField::DecodeAddress, message))?;
     let view_key = crypto::parse_private_key(view_key_input)
-        .map_err(|m| bad_page(state, "Could not decode outputs", &m))?;
+        .map_err(|message| ToolFailure::at_field(ToolField::DecodeViewKey, message))?;
     let info = state
         .rpc
         .get_info()
         .await
-        .map_err(|e| rpc_error_page(state, &e))?;
+        .map_err(|e| rpc_failure(state, &e))?;
     let expected = chain::daemon_network(&info);
     let network = node(state, &info).await;
-    let rpc_tx = state
-        .rpc
-        .get_tx(&tx_hash)
-        .await
-        .map_err(|e| rpc_error_page(state, &e))?;
-    let parsed = crypto::parse_tx_rpc(&rpc_tx).map_err(|m| {
-        design::error_page(
+    let rpc_tx = state.rpc.get_tx(&tx_hash).await.map_err(|e| match e {
+        RpcError::NotFound => ToolFailure::at_field(
+            ToolField::DecodeTx,
+            "No transaction with this hash was found on this node.",
+        ),
+        e => rpc_failure(state, &e),
+    })?;
+    let parsed = crypto::parse_tx_rpc(&rpc_tx).map_err(|message| {
+        ToolFailure::on_form(
             StatusCode::SERVICE_UNAVAILABLE,
-            "Could not decode outputs",
-            &m,
-            Some(network.clone()),
-            !state.cfg.disable_tools,
+            format!("The node returned transaction data that could not be decoded: {message}."),
         )
     })?;
     let mut result = crypto::decode_outputs(&parsed, &tx_hash, &address, &view_key.0, expected)
-        .map_err(|m| bad_page(state, "Could not decode outputs", &m))?;
+        .map_err(|error| match error {
+            crypto::DecodeOutputsError::Address(message) => {
+                ToolFailure::at_field(ToolField::DecodeAddress, message)
+            }
+            crypto::DecodeOutputsError::ViewKey(message) => {
+                ToolFailure::at_field(ToolField::DecodeViewKey, message)
+            }
+            crypto::DecodeOutputsError::Transaction(message) => {
+                ToolFailure::on_form(StatusCode::BAD_REQUEST, message)
+            }
+        })?;
     result.in_pool = rpc_tx.in_pool.unwrap_or(false);
     result.block_height = rpc_tx.block_height;
     result.confirmations = rpc_tx.confirmations;
@@ -729,20 +867,25 @@ pub async fn post_decode_outputs(
     let Form(mut form) = match payload {
         Ok(f) => f,
         Err(rej) => {
-            let status = rej.status();
-            return form_rejection_page(
-                &state,
-                status,
+            let failure = ToolFailure::on_form(
+                form_status(rej.status()),
                 "The form could not be read. Check that all fields are present and fit within the request size limit.",
-            )
-            .into_response();
+            );
+            return tool_failure_response(&state, ToolForm::Decode, ToolValues::default(), failure)
+                .await;
         }
     };
     let view_key_input = zeroize::Zeroizing::new(std::mem::take(&mut form.view_key));
-    let outcome = decode_outputs_inner(&state, &form, &view_key_input).await;
-    match outcome {
+    match decode_outputs_inner(&state, &form, &view_key_input).await {
         Ok(page) => page.into_response(),
-        Err(page) => page.into_response(),
+        Err(failure) => {
+            let values = ToolValues {
+                decode_tx: form.tx_hash.clone(),
+                decode_address: form.address.clone(),
+                ..Default::default()
+            };
+            tool_failure_response(&state, ToolForm::Decode, values, failure).await
+        }
     }
 }
 
@@ -750,34 +893,45 @@ async fn prove_payment_inner(
     state: &AppState,
     form: &ProveForm,
     tx_key_input: &str,
-) -> Result<design::HtmlPage, design::HtmlPage> {
+) -> Result<design::HtmlPage, ToolFailure> {
     let tx_hash = parse_tx_hash_input(&form.tx_hash)
-        .map_err(|m| bad_page(state, "Could not check payment", &m))?;
+        .map_err(|message| ToolFailure::at_field(ToolField::ProveTx, message))?;
     let address = crypto::parse_address(&form.address)
-        .map_err(|m| bad_page(state, "Could not check payment", &m))?;
+        .map_err(|message| ToolFailure::at_field(ToolField::ProveAddress, message))?;
+    crypto::validate_tx_key_format(tx_key_input)
+        .map_err(|message| ToolFailure::at_field(ToolField::ProveTxKey, message))?;
     let info = state
         .rpc
         .get_info()
         .await
-        .map_err(|e| rpc_error_page(state, &e))?;
+        .map_err(|e| rpc_failure(state, &e))?;
     let expected = chain::daemon_network(&info);
     let network = node(state, &info).await;
-    let rpc_tx = state
-        .rpc
-        .get_tx(&tx_hash)
-        .await
-        .map_err(|e| rpc_error_page(state, &e))?;
-    let parsed = crypto::parse_tx_rpc(&rpc_tx).map_err(|m| {
-        design::error_page(
+    let rpc_tx = state.rpc.get_tx(&tx_hash).await.map_err(|e| match e {
+        RpcError::NotFound => ToolFailure::at_field(
+            ToolField::ProveTx,
+            "No transaction with this hash was found on this node.",
+        ),
+        e => rpc_failure(state, &e),
+    })?;
+    let parsed = crypto::parse_tx_rpc(&rpc_tx).map_err(|message| {
+        ToolFailure::on_form(
             StatusCode::SERVICE_UNAVAILABLE,
-            "Could not check payment",
-            &m,
-            Some(network.clone()),
-            !state.cfg.disable_tools,
+            format!("The node returned transaction data that could not be decoded: {message}."),
         )
     })?;
     let mut result = crypto::prove_payment(&parsed, &tx_hash, &address, tx_key_input, expected)
-        .map_err(|m| bad_page(state, "Could not check payment", &m))?;
+        .map_err(|error| match error {
+            crypto::ProvePaymentError::Address(message) => {
+                ToolFailure::at_field(ToolField::ProveAddress, message)
+            }
+            crypto::ProvePaymentError::TxKey(message) => {
+                ToolFailure::at_field(ToolField::ProveTxKey, message)
+            }
+            crypto::ProvePaymentError::Transaction(message) => {
+                ToolFailure::on_form(StatusCode::BAD_REQUEST, message)
+            }
+        })?;
     result.in_pool = rpc_tx.in_pool.unwrap_or(false);
     result.block_height = rpc_tx.block_height;
     result.block_timestamp = rpc_tx.block_timestamp;
@@ -793,20 +947,25 @@ pub async fn post_prove_payment(
     let Form(mut form) = match payload {
         Ok(f) => f,
         Err(rej) => {
-            let status = rej.status();
-            return form_rejection_page(
-                &state,
-                status,
+            let failure = ToolFailure::on_form(
+                form_status(rej.status()),
                 "The form could not be read. Check that all fields are present and fit within the request size limit.",
-            )
-            .into_response();
+            );
+            return tool_failure_response(&state, ToolForm::Prove, ToolValues::default(), failure)
+                .await;
         }
     };
     let tx_key_input = zeroize::Zeroizing::new(std::mem::take(&mut form.tx_key));
-    let outcome = prove_payment_inner(&state, &form, &tx_key_input).await;
-    match outcome {
+    match prove_payment_inner(&state, &form, &tx_key_input).await {
         Ok(page) => page.into_response(),
-        Err(page) => page.into_response(),
+        Err(failure) => {
+            let values = ToolValues {
+                prove_tx: form.tx_hash.clone(),
+                prove_address: form.address.clone(),
+                ..Default::default()
+            };
+            tool_failure_response(&state, ToolForm::Prove, values, failure).await
+        }
     }
 }
 
@@ -817,23 +976,42 @@ pub async fn post_raw_tx(
     let Form(mut form) = match payload {
         Ok(f) => f,
         Err(rej) => {
-            let status = rej.status();
-            let msg = if status == StatusCode::PAYLOAD_TOO_LARGE {
-                "Raw transaction data is too large for this tool."
+            let status = form_status(rej.status());
+            let failure = if status == StatusCode::PAYLOAD_TOO_LARGE {
+                ToolFailure::at_field_with_status(
+                    status,
+                    ToolField::RawTx,
+                    "Raw transaction data is too large for this tool.",
+                )
             } else {
-                "The form could not be read. Paste the raw transaction hex and try again."
+                ToolFailure::on_form(
+                    status,
+                    "The form could not be read. Paste the raw transaction hex and try again.",
+                )
             };
-            return form_rejection_page(&state, status, msg).into_response();
+            return tool_failure_response(&state, ToolForm::Raw, ToolValues::default(), failure)
+                .await;
         }
     };
     let raw = std::mem::take(&mut form.raw_tx);
-    let outcome = crypto::inspect_raw_tx(&raw);
-    let mut raw = raw;
-    raw.zeroize();
-    match outcome {
+    match crypto::inspect_raw_tx(&raw) {
         Ok(detail) => {
+            let mut raw = raw;
+            raw.zeroize();
             design::raw_tx_result_page(&detail, current_node(&state).await).into_response()
         }
-        Err(m) => bad_page(&state, "Could not inspect transaction", &m).into_response(),
+        Err(message) => {
+            let values = ToolValues {
+                raw_tx: raw,
+                ..Default::default()
+            };
+            tool_failure_response(
+                &state,
+                ToolForm::Raw,
+                values,
+                ToolFailure::at_field(ToolField::RawTx, message),
+            )
+            .await
+        }
     }
 }

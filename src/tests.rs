@@ -1054,3 +1054,187 @@ async fn hide_mempool_times_removes_timestamps_oldest_and_time_sorting() {
     assert!(!html.contains("sort=time"));
     assert!(!html.contains("Seen"));
 }
+
+fn tool_form_body(fields: &[(&str, &str)]) -> String {
+    fields
+        .iter()
+        .map(|(key, value)| {
+            format!(
+                "{}={}",
+                format::percent_encode(key),
+                format::percent_encode(value)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+fn input_tag<'a>(html: &'a str, id: &str) -> &'a str {
+    let needle = format!("id=\"{id}\"");
+    html.split_once(&needle)
+        .unwrap()
+        .1
+        .split_once('>')
+        .unwrap()
+        .0
+}
+
+#[tokio::test]
+async fn tool_forms_show_inline_errors_and_preserve_non_secret_fields() {
+    let daemon = serve(Router::new().route(
+        "/json_rpc",
+        post(|| async { Json(json!({"result":{"status":"OK","height":10,"restricted":true}})) }),
+    ))
+    .await;
+    let base = serve(build_router(state(daemon, false))).await;
+    let client = rpc::http_client_builder().build().unwrap();
+    let address = "4ADT1BtbxqEWeMKp9GgPr2NeyJXXtNxvoDawpyA4WpzFcGcoHUvXeijE66DNfohE9r1bQYaBiQjEtKE7CtkTdLwiDznFzra";
+    let post = |path: &'static str, body: String| {
+        let client = client.clone();
+        let url = format!("{base}{path}");
+        async move {
+            let response = client
+                .post(url)
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .body(body)
+                .send()
+                .await
+                .unwrap();
+            (response.status(), response.text().await.unwrap())
+        }
+    };
+
+    let secret_view = "viewkey-secret-value";
+    let (status, html) = post(
+        "/tools/decode-outputs",
+        tool_form_body(&[
+            ("tx_hash", "abc"),
+            ("address", address),
+            ("view_key", secret_view),
+        ]),
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert!(html.contains("Decode outputs") && html.contains("Prove or check a payment"));
+    assert!(html.contains("A transaction hash must be 64 hexadecimal characters (you entered 3)."));
+    assert!(html.contains("value=\"abc\""));
+    assert!(html.contains(&format!("value=\"{address}\"")));
+    assert!(!html.contains(secret_view));
+    assert!(html.contains("id=\"decode-tx-error\""));
+    let tx_input = input_tag(&html, "decode-tx");
+    assert!(tx_input.contains("autofocus"));
+    assert!(tx_input.contains("aria-invalid=\"true\""));
+    assert!(tx_input.contains("aria-describedby=\"decode-tx-error\""));
+    let view_input = input_tag(&html, "decode-viewkey");
+    assert!(!view_input.contains("autofocus") && !view_input.contains("value="));
+
+    let tx_hash = "a".repeat(64);
+    let (status, html) = post(
+        "/tools/decode-outputs",
+        tool_form_body(&[("tx_hash", &tx_hash), ("address", address)]),
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert!(html.contains("Enter the private view key."));
+    assert!(html.contains(&format!("value=\"{tx_hash}\"")));
+    assert!(html.contains(&format!("value=\"{address}\"")));
+    assert!(input_tag(&html, "decode-viewkey").contains("autofocus"));
+    assert!(input_tag(&html, "decode-tx").contains("value="));
+
+    let bad_address = format!("{}b", &address[..address.len() - 1]);
+    let (status, html) = post(
+        "/tools/address",
+        tool_form_body(&[("address", &bad_address)]),
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert!(html.contains("That address checksum is invalid."));
+    assert!(html.contains("Decode outputs") && html.contains("Prove or check a payment"));
+    assert!(html.contains(&format!("value=\"{bad_address}\"")));
+    assert!(html.contains("id=\"tool-address-error\""));
+    let address_input = input_tag(&html, "tool-address");
+    assert!(address_input.contains("autofocus"));
+    assert!(address_input.contains("aria-invalid=\"true\""));
+    assert!(address_input.contains("aria-describedby=\"tool-address-error\""));
+
+    let short_key_image = "a".repeat(63);
+    let (status, html) = post(
+        "/tools/key-image",
+        tool_form_body(&[("key_image", &short_key_image)]),
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert!(html.contains("A key image must be 64 hexadecimal characters (you entered 63)."));
+    assert!(html.contains(&format!("value=\"{short_key_image}\"")));
+    let key_image_input = input_tag(&html, "tool-key-image");
+    assert!(key_image_input.contains("autofocus"));
+    assert!(key_image_input.contains("aria-invalid=\"true\""));
+    assert!(html.contains("id=\"tool-key-image-error\""));
+
+    let secret_tx_key = "not-a-transaction-key";
+    let (status, html) = post(
+        "/tools/prove-payment",
+        tool_form_body(&[
+            ("tx_hash", &tx_hash),
+            ("address", address),
+            ("tx_key", secret_tx_key),
+        ]),
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert!(
+        html.contains("The transaction key can only contain hexadecimal characters (0–9, a–f).")
+    );
+    assert!(!html.contains(secret_tx_key));
+    assert!(html.contains(&format!("value=\"{tx_hash}\"")));
+    assert!(html.contains(&format!("value=\"{address}\"")));
+    assert!(html.contains("id=\"prove-txkey-error\""));
+    let tx_key_input = input_tag(&html, "prove-txkey");
+    assert!(tx_key_input.contains("autofocus"));
+    assert!(tx_key_input.contains("aria-invalid=\"true\""));
+    assert!(!tx_key_input.contains("value="));
+}
+
+#[tokio::test]
+async fn raw_tx_tool_preserves_escaped_input_and_rejects_incomplete_data() {
+    let base = serve(build_router(state("http://127.0.0.1:1".into(), false))).await;
+    let client = rpc::http_client_builder().build().unwrap();
+
+    let raw = "<script>alert(1)</script>";
+    let response = client
+        .post(format!("{base}/tools/raw-tx"))
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(tool_form_body(&[("raw_tx", raw)]))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
+    let html = response.text().await.unwrap();
+    assert!(html.contains("Raw transaction hex contains non-hexadecimal characters."));
+    assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert!(!html.contains(raw));
+    assert!(html.contains("id=\"raw-tx-error\""));
+    let textarea = input_tag(&html, "raw-tx");
+    assert!(textarea.contains("autofocus"));
+    assert!(textarea.contains("aria-invalid=\"true\""));
+    assert!(textarea.contains("aria-describedby=\"raw-tx-error\""));
+    assert_eq!(
+        html.matches("&lt;script&gt;alert(1)&lt;/script&gt;")
+            .count(),
+        1
+    );
+
+    let fixture = include_str!("../tests/fixtures/pruned.hex").trim();
+    let response = client
+        .post(format!("{base}/tools/raw-tx"))
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(tool_form_body(&[("raw_tx", fixture)]))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
+    let html = response.text().await.unwrap();
+    assert!(html.contains("looks like a pruned or incomplete transaction"));
+    assert!(html.contains(fixture));
+    assert!(input_tag(&html, "raw-tx").contains("autofocus"));
+}

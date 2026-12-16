@@ -1,8 +1,102 @@
 use super::transaction::tx_detail_body;
 use super::*;
+use axum::http::StatusCode;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ToolForm {
+    Address,
+    KeyImage,
+    Decode,
+    Prove,
+    Raw,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ToolField {
+    AddressInput,
+    KeyImage,
+    DecodeTx,
+    DecodeAddress,
+    DecodeViewKey,
+    ProveTx,
+    ProveAddress,
+    ProveTxKey,
+    RawTx,
+}
+
+pub struct ToolError {
+    form: ToolForm,
+    field: Option<ToolField>,
+    message: String,
+}
+
+impl ToolError {
+    pub fn at_field(form: ToolForm, field: ToolField, message: impl Into<String>) -> Self {
+        Self {
+            form,
+            field: Some(field),
+            message: message.into(),
+        }
+    }
+
+    pub fn on_form(form: ToolForm, message: impl Into<String>) -> Self {
+        Self {
+            form,
+            field: None,
+            message: message.into(),
+        }
+    }
+
+    pub fn field_message(&self, field: ToolField) -> Option<&str> {
+        (self.field == Some(field)).then_some(self.message.as_str())
+    }
+
+    pub fn form_message(&self, form: ToolForm) -> Option<&str> {
+        (self.form == form && self.field.is_none()).then_some(self.message.as_str())
+    }
+}
+
+#[derive(Default)]
+pub struct ToolValues {
+    pub address: String,
+    pub key_image: String,
+    pub decode_tx: String,
+    pub decode_address: String,
+    pub prove_tx: String,
+    pub prove_address: String,
+    pub raw_tx: String,
+}
 
 pub fn tools_page(network: Option<Node>, prefill_tx: Option<&str>) -> HtmlPage {
-    let txval = prefill_tx.unwrap_or("");
+    let tx = prefill_tx.unwrap_or("");
+    let values = ToolValues {
+        decode_tx: tx.to_string(),
+        prove_tx: tx.to_string(),
+        ..Default::default()
+    };
+    HtmlPage::ok(tools_markup(network, &values, None))
+}
+
+pub fn tools_error_page(
+    status: StatusCode,
+    network: Option<Node>,
+    values: &ToolValues,
+    error: &ToolError,
+) -> HtmlPage {
+    HtmlPage::status(status, tools_markup(network, values, Some(error)))
+}
+
+fn tools_markup(network: Option<Node>, values: &ToolValues, error: Option<&ToolError>) -> Html {
+    let decode_tx_error = error.and_then(|e| e.field_message(ToolField::DecodeTx));
+    let decode_address_error = error.and_then(|e| e.field_message(ToolField::DecodeAddress));
+    let decode_viewkey_error = error.and_then(|e| e.field_message(ToolField::DecodeViewKey));
+    let decode_form_error = error.and_then(|e| e.form_message(ToolForm::Decode));
+    let prove_tx_error = error.and_then(|e| e.field_message(ToolField::ProveTx));
+    let prove_address_error = error.and_then(|e| e.field_message(ToolField::ProveAddress));
+    let prove_txkey_error = error.and_then(|e| e.field_message(ToolField::ProveTxKey));
+    let prove_form_error = error.and_then(|e| e.form_message(ToolForm::Prove));
+    let raw_tx_error = error.and_then(|e| e.field_message(ToolField::RawTx));
+    let raw_form_error = error.and_then(|e| e.form_message(ToolForm::Raw));
     let content = html! {
         div class="page-head" {
             div {
@@ -11,22 +105,43 @@ pub fn tools_page(network: Option<Node>, prefill_tx: Option<&str>) -> HtmlPage {
             }
         }
         (key_notice())
-        (explore::inspectors())
+        (explore::inspectors(values, error))
         section class="panel" {
             h2 class="panel-title" { "Decode outputs" }
             p class="muted small" { "Find outputs and decrypt their amounts. For a subaddress, use the account's root private view key." }
             form class="tool-form" method="post" action=(theme::link("/tools/decode-outputs")) autocomplete="off" {
+                @if let Some(message) = decode_form_error {
+                    p class="notice warn" role="alert" tabindex="-1" autofocus { (message) }
+                }
                 div class="form-row" {
                     label for="decode-tx" { "Transaction hash" }
-                    input id="decode-tx" class="mono" type="text" name="tx_hash" value=(txval) required spellcheck="false" autocomplete="off" placeholder="64 hex characters";
+                    input id="decode-tx" class="mono" type="text" name="tx_hash" value=(values.decode_tx) required spellcheck="false" autocomplete="off" placeholder="64 hex characters"
+                        autofocus[decode_tx_error.is_some()]
+                        aria-invalid=[decode_tx_error.map(|_| "true")]
+                        aria-describedby=[decode_tx_error.map(|_| "decode-tx-error")];
+                    @if let Some(message) = decode_tx_error {
+                        p id="decode-tx-error" class="field-error" role="alert" { (message) }
+                    }
                 }
                 div class="form-row" {
                     label for="decode-address" { "Address" }
-                    input id="decode-address" class="mono" type="text" name="address" required spellcheck="false" autocomplete="off" placeholder="4… standard, 8… subaddress, or 4… integrated";
+                    input id="decode-address" class="mono" type="text" name="address" value=(values.decode_address) required spellcheck="false" autocomplete="off" placeholder="4… standard, 8… subaddress, or 4… integrated"
+                        autofocus[decode_address_error.is_some()]
+                        aria-invalid=[decode_address_error.map(|_| "true")]
+                        aria-describedby=[decode_address_error.map(|_| "decode-address-error")];
+                    @if let Some(message) = decode_address_error {
+                        p id="decode-address-error" class="field-error" role="alert" { (message) }
+                    }
                 }
                 div class="form-row" {
                     label for="decode-viewkey" { "Private view key" }
-                    input id="decode-viewkey" class="mono" type="text" name="view_key" required spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="64 hex characters";
+                    input id="decode-viewkey" class="mono" type="text" name="view_key" required spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="64 hex characters"
+                        autofocus[decode_viewkey_error.is_some()]
+                        aria-invalid=[decode_viewkey_error.map(|_| "true")]
+                        aria-describedby=[decode_viewkey_error.map(|_| "decode-viewkey-error")];
+                    @if let Some(message) = decode_viewkey_error {
+                        p id="decode-viewkey-error" class="field-error" role="alert" { (message) }
+                    }
                 }
                 button type="submit" { "Decode outputs" }
             }
@@ -35,17 +150,38 @@ pub fn tools_page(network: Option<Node>, prefill_tx: Option<&str>) -> HtmlPage {
             h2 class="panel-title" { "Prove or check a payment" }
             p class="muted small" { "Given the recipient's address and the transaction's private key (get_tx_key in the wallet), verify that the transaction paid that address and see how much." }
             form class="tool-form" method="post" action=(theme::link("/tools/prove-payment")) autocomplete="off" {
+                @if let Some(message) = prove_form_error {
+                    p class="notice warn" role="alert" tabindex="-1" autofocus { (message) }
+                }
                 div class="form-row" {
                     label for="prove-tx" { "Transaction hash" }
-                    input id="prove-tx" class="mono" type="text" name="tx_hash" value=(txval) required spellcheck="false" autocomplete="off" placeholder="64 hex characters";
+                    input id="prove-tx" class="mono" type="text" name="tx_hash" value=(values.prove_tx) required spellcheck="false" autocomplete="off" placeholder="64 hex characters"
+                        autofocus[prove_tx_error.is_some()]
+                        aria-invalid=[prove_tx_error.map(|_| "true")]
+                        aria-describedby=[prove_tx_error.map(|_| "prove-tx-error")];
+                    @if let Some(message) = prove_tx_error {
+                        p id="prove-tx-error" class="field-error" role="alert" { (message) }
+                    }
                 }
                 div class="form-row" {
                     label for="prove-address" { "Recipient address" }
-                    input id="prove-address" class="mono" type="text" name="address" required spellcheck="false" autocomplete="off" placeholder="4… or 8…";
+                    input id="prove-address" class="mono" type="text" name="address" value=(values.prove_address) required spellcheck="false" autocomplete="off" placeholder="4… or 8…"
+                        autofocus[prove_address_error.is_some()]
+                        aria-invalid=[prove_address_error.map(|_| "true")]
+                        aria-describedby=[prove_address_error.map(|_| "prove-address-error")];
+                    @if let Some(message) = prove_address_error {
+                        p id="prove-address-error" class="field-error" role="alert" { (message) }
+                    }
                 }
                 div class="form-row" {
                     label for="prove-txkey" { "Transaction private key" }
-                    input id="prove-txkey" class="mono" type="text" name="tx_key" required spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="64 hex characters";
+                    input id="prove-txkey" class="mono" type="text" name="tx_key" required spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="64 hex characters"
+                        autofocus[prove_txkey_error.is_some()]
+                        aria-invalid=[prove_txkey_error.map(|_| "true")]
+                        aria-describedby=[prove_txkey_error.map(|_| "prove-txkey-error")];
+                    @if let Some(message) = prove_txkey_error {
+                        p id="prove-txkey-error" class="field-error" role="alert" { (message) }
+                    }
                 }
                 p class="hint" { "For mixed destinations, the main key can prove standard outputs. Append all additional transaction keys in order to check additional outputs." }
                 button type="submit" { "Check payment" }
@@ -55,15 +191,24 @@ pub fn tools_page(network: Option<Node>, prefill_tx: Option<&str>) -> HtmlPage {
             h2 class="panel-title" { "Inspect raw transaction hex" }
             p class="muted small" { "Decode a signed raw Monero transaction locally on the server. It is not checked against the chain; fields come from the serialized transaction itself." }
             form class="tool-form" method="post" action=(theme::link("/tools/raw-tx")) autocomplete="off" {
+                @if let Some(message) = raw_form_error {
+                    p class="notice warn" role="alert" tabindex="-1" autofocus { (message) }
+                }
                 div class="form-row" {
                     label for="raw-tx" { "Raw transaction hex" }
-                    textarea id="raw-tx" class="mono" name="raw_tx" rows="6" spellcheck="false" autocomplete="off" placeholder="02000102…" required { }
+                    textarea id="raw-tx" class="mono" name="raw_tx" rows="6" spellcheck="false" autocomplete="off" placeholder="02000102…" required
+                        autofocus[raw_tx_error.is_some()]
+                        aria-invalid=[raw_tx_error.map(|_| "true")]
+                        aria-describedby=[raw_tx_error.map(|_| "raw-tx-error")] { (values.raw_tx) }
+                    @if let Some(message) = raw_tx_error {
+                        p id="raw-tx-error" class="field-error" role="alert" { (message) }
+                    }
                 }
                 button type="submit" { "Inspect transaction" }
             }
         }
     };
-    HtmlPage::ok(layout("Tools", network, "tools", true, content))
+    layout("Tools", network, "tools", true, content)
 }
 
 pub fn decode_result_page(result: &DecodeResult, network: Option<Node>) -> HtmlPage {

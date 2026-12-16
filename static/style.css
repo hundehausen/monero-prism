@@ -1030,6 +1030,21 @@ table.compact th {
     color: var(--muted);
 }
 
+.form-row input[aria-invalid="true"],
+.form-row textarea[aria-invalid="true"] {
+    border-color: var(--warn);
+}
+
+.field-error {
+    margin: 0;
+    font-size: 0.78rem;
+    color: var(--warn);
+}
+
+.tool-form .notice {
+    margin: 0;
+}
+
 .tool-form button {
     align-self: flex-start;
 }

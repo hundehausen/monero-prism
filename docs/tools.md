@@ -16,6 +16,9 @@ on the explorer server. They are HTML-only and POST-only.
   Public mode defaults to this setting. An explicit `0` enables all tools.
 - Only a private view key or a transaction private key is ever requested.
   Never enter a seed, mnemonic, or private spend key.
+- Invalid submissions stay on the tools page with a field-specific inline error.
+  Non-secret fields keep their values and the invalid field receives focus.
+  Private view keys and transaction keys are always cleared and never refilled.
 
 ## Inspect address
 
