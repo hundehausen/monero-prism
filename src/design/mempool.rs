@@ -68,10 +68,10 @@ pub fn mempool_page(
             (stat("Total fees", &format!("{} XMR", crate::format::format_xmr(mp.stats.fee_total as u128)), None))
             (stat("Oldest", &if mp.stats.oldest > 0 { crate::format::format_age(mp.stats.oldest, crate::format::now_unix()) } else { "—".into() }, None))
         }
-        @if mp.truncated {
-            @let pages = mp.loaded_hashes.div_ceil(crate::chain::MAX_MEMPOOL_TXS);
+        @if mp.pages > 1 {
+            @let pages = mp.pages;
             nav class="panel-head" aria-label="Mempool pages" {
-                span class="small muted" { "Page " (mp.page + 1) " of " (pages) " · " (mp.matched_hashes) " matches · sorted globally" }
+                span class="small muted" { "Page " (mp.page + 1) " of " (pages) " · " (mp.matched_hashes) " matches · sorted across loaded transactions" }
                 div class="actions" {
                     @if mp.page > 0 {
                         a class="btn btn-ghost" href=(pool_url(&mp.sort, &mp.order, live, mp.page-1)) { "← Previous" }
@@ -125,9 +125,9 @@ pub fn mempool_page(
                                         a href=(theme::link(format!("/tx/{}", tx.hash))) title=(tx.hash) { (short_hash(&tx.hash)) }
                                         @if tx.double_spend_seen { " " span class="tag warn" { "double spend" } }
                                     }
-                                    td data-label="Fee (XMR)" class="num nowrap" { (tx.fee_xmr) }
-                                    td data-label="XMR/kB" class="num nowrap" { (tx.fee_per_kb_xmr) }
-                                    td data-label="Size" class="num nowrap" { (crate::format::format_bytes(tx.size)) }
+                                    td data-label="Fee (XMR)" class="num nowrap" { (tx.fee_xmr.as_deref().unwrap_or("—")) }
+                                    td data-label="XMR/kB" class="num nowrap" { (tx.fee_per_kb_xmr.as_deref().unwrap_or("—")) }
+                                    td data-label="Size" class="num nowrap" { (tx.size.map(crate::format::format_bytes).as_deref().unwrap_or("—")) }
                                     td data-label="Ring" class="num" { @if let Some(r) = tx.ring_size { (r) } @else { "—" } }
                                     td data-label="In / Out" class="num nowrap" {
                                         @if let (Some(i), Some(o)) = (tx.inputs, tx.outputs) { (i) " / " (o) } @else { "—" }

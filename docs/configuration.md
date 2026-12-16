@@ -27,10 +27,13 @@ RPC traffic, so use HTTPS on untrusted networks.
 | `MONERO_PRISM_PUBLIC_MODE` | `false` | Set to `1`/`true` for public deployments: hide local node and deployment metadata, remove alt blocks, trim `/health`, and hide mempool receive times. |
 | `MONERO_PRISM_HIDE_MEMPOOL_TIMES` | `false` | Set to `1`/`true` to hide per-transaction receive timestamps/ages, the pool oldest timestamp, and time sorting. Implied by public mode. |
 | `MONERO_PRISM_MAX_CONCURRENCY` | `64` | Maximum in-flight HTTP requests handled at once. |
-| `MONERO_PRISM_MAX_RPC_INFLIGHT` | `8` | Maximum concurrent RPC calls to monerod. Lower this for remote/public nodes with strict connection caps. |
-| `MONERO_PRISM_RPC_TIMEOUT_SECS` | `20` | Per-RPC-call timeout. |
-| `MONERO_PRISM_REQUEST_TIMEOUT_SECS` | `25` | Per-inbound-request deadline. |
-| `MONERO_PRISM_MAX_BODY_KIB` | `16` | Request body cap for ordinary routes. Raw tx inspection has its own 2 MiB cap. |
+| `MONERO_PRISM_MAX_RPC_INFLIGHT` | `8` | Maximum concurrent RPC calls to monerod, capped at 256. |
+| `MONERO_PRISM_RPC_TIMEOUT_SECS` | `20` | RPC timeout budget, capped at 300 seconds. With fallbacks, the budget is split across attempts and the primary gets at most 3 seconds. |
+| `MONERO_PRISM_REQUEST_TIMEOUT_SECS` | `25` | Per-inbound-request deadline, capped at 600 seconds. |
+| `MONERO_PRISM_MAX_BODY_KIB` | `16` | Ordinary form body cap, capped at 1,024 KiB. Raw tx inspection has its own 2 MiB form cap. |
+
+Numeric settings require positive integers. Prism reduces values above the
+four caps listed above to their maximums.
 
 URLs without a scheme are treated as `http://...`. HTTPS remote nodes are
 verified against compiled-in Mozilla roots (`webpki-roots`).

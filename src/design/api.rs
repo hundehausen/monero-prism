@@ -72,7 +72,7 @@ pub fn api_docs_page(
                         tr { td class="mono" { "GET" } td class="mono" { "/api/v1/transactions?page=&limit=&offset=" } td { "Block at tip - page. Use height instead of page with next_offset to stay on one block. Limit max 50." } }
                         tr { td class="mono" { "GET" } td class="mono" { "/api/v1/rawblock/{height-or-hash}" } td { "Raw serialized block blob as hex." } }
                         tr { td class="mono" { "GET" } td class="mono" { "/api/v1/rawtransaction/{hash}" } td { "Raw serialized transaction as hex, when the node holds it." } }
-                        tr { td class="mono" { "GET" } td class="mono" { "/api/v1/mempool?page=&sort=&order=&q=&limit=" } td { "Groups of 250 hashes matching q, then sort=fee_rate|fee|size" @if !hide_mempool_times { "|time" } ", order=asc|desc, limit max 250." } }
+                        tr { td class="mono" { "GET" } td class="mono" { "/api/v1/mempool?page=&sort=&order=&q=&limit=" } td { "Sort up to 2,000 matches before paging. sort=fee_rate|fee|size" @if !hide_mempool_times { "|time" } ", order=asc|desc, page size 1–250. Check has_more, truncated and warning." } }
                         tr { td class="mono" { "GET" } td class="mono" { "/api/v1/search/{query}" } td { "Resolve a UTC date, block height, block hash or transaction hash." } }
                         tr { td class="mono" { "GET" } td class="mono" { "/api/v1/version" } td { "Explorer and API version." } }
                     }

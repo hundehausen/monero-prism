@@ -173,9 +173,9 @@ pub async fn network_view(state: &AppState) -> Result<NetworkView, RpcError> {
             Some(info.offline),
             Some(info.restricted),
             Some(extra.is_some()),
-            Some(incoming),
-            Some(outgoing),
-            Some(incoming.saturating_add(outgoing)),
+            (!rich.restricted).then_some(incoming),
+            (!rich.restricted).then_some(outgoing),
+            (!rich.restricted).then_some(incoming.saturating_add(outgoing)),
             node_version,
         )
     };
@@ -359,24 +359,14 @@ fn minimal_tx_detail(rpc: &TxRpc, note: String) -> TxDetail {
 pub async fn tx_detail(state: &AppState, hash: &str) -> Result<TxDetail, RpcError> {
     let rpc_tx = state.rpc.get_tx(hash).await?;
     let info = state.rpc.get_info().await?;
-    let confirmations = rpc_tx.confirmations.or_else(|| {
-        if rpc_tx.in_pool == Some(true) {
-            return None;
-        }
-        info.height
-            .checked_sub(rpc_tx.block_height?)
-            .filter(|n| *n > 0)
-    });
     let parsed = match crypto::parse_tx_rpc(&rpc_tx) {
         Ok(p) => p,
         Err(_) => {
-            let mut detail = minimal_tx_detail(
+            return Ok(minimal_tx_detail(
                 &rpc_tx,
                 "Transaction details are unavailable on this node (it may be a pruned node)."
                     .into(),
-            );
-            detail.confirmations = confirmations;
-            return Ok(detail);
+            ));
         }
     };
 
@@ -428,7 +418,7 @@ pub async fn tx_detail(state: &AppState, hash: &str) -> Result<TxDetail, RpcErro
     detail.block_height = rpc_tx.block_height;
     detail.block_timestamp = rpc_tx.block_timestamp;
     detail.timestamp_utc = detail.block_timestamp.map(format_utc);
-    detail.confirmations = confirmations;
+    detail.confirmations = rpc_tx.confirmations;
     detail.ring_lookup_available = outs.is_some();
     detail.ring_lookup_note = ring_note;
     if detail.hash.is_empty() {
@@ -481,6 +471,7 @@ pub async fn mempool_base(state: &AppState, filter: &str) -> Result<Arc<MempoolB
     } else {
         None
     };
+    let generation = state.cache.generation();
     let (stats_res, hashes_res) =
         tokio::join!(state.rpc.get_pool_stats(), state.rpc.get_pool_hashes());
     let stats = stats_res?;
@@ -515,7 +506,12 @@ pub async fn mempool_base(state: &AppState, filter: &str) -> Result<Arc<MempoolB
     let mut received_time_available = false;
     let mut fetched_txs = 0;
 
-    match state.rpc.get_pool_txs(&selected).await {
+    let records = if hide_mempool_times {
+        state.rpc.get_txs(&selected).await
+    } else {
+        state.rpc.get_pool_txs(&selected).await
+    };
+    match records {
         Ok(rpc_txs) => {
             fetched_txs = rpc_txs.len();
             for rpc_tx in rpc_txs {
@@ -526,8 +522,8 @@ pub async fn mempool_base(state: &AppState, filter: &str) -> Result<Arc<MempoolB
                 let (fee, size, inputs, outputs, ring_size) = match crypto::parse_tx_rpc(&rpc_tx) {
                     Ok(parsed) => {
                         let prefix = parsed.prefix();
-                        let fee = crypto::tx_fee_pico(&parsed.tx).unwrap_or(0);
-                        let size = parsed.size;
+                        let fee = crypto::tx_fee_pico(&parsed.tx);
+                        let size = (!parsed.partial).then_some(parsed.size);
                         (
                             fee,
                             size,
@@ -536,11 +532,12 @@ pub async fn mempool_base(state: &AppState, filter: &str) -> Result<Arc<MempoolB
                             Some(crypto::ring_size(prefix)),
                         )
                     }
-                    Err(_) => (0u64, rpc_tx.available_bytes(), None, None, None),
+                    Err(_) => (None, None, None, None, None),
                 };
-                let size = size.max(1);
-                let fee_per_byte = fee as f64 / size as f64;
-                let fee_per_kb_xmr = format_xmr((fee as u128 * 1000) / size as u128);
+                let fee_per_byte = fee.zip(size).map(|(f, s)| f as f64 / s as f64);
+                let fee_per_kb_xmr = fee
+                    .zip(size)
+                    .map(|(f, s)| format_xmr((f as u128 * 1000) / s as u128));
                 let received_timestamp = if hide_mempool_times {
                     None
                 } else {
@@ -552,8 +549,8 @@ pub async fn mempool_base(state: &AppState, filter: &str) -> Result<Arc<MempoolB
                 let age_seconds = received_timestamp.map(|ts| now.saturating_sub(ts));
                 txs.push(MempoolTxView {
                     hash,
-                    fee_atomic: fee.to_string(),
-                    fee_xmr: format_xmr(fee as u128),
+                    fee_atomic: fee.map(|f| f.to_string()),
+                    fee_xmr: fee.map(|f| format_xmr(f as u128)),
                     fee_per_byte,
                     fee_per_kb_xmr,
                     size,
@@ -586,6 +583,14 @@ pub async fn mempool_base(state: &AppState, filter: &str) -> Result<Arc<MempoolB
             );
         }
     }
+    if txs.iter().any(|tx| tx.fee_per_byte.is_none()) {
+        transient = true;
+        let note = "Some fees or sizes are unavailable. Unknown values sort last.";
+        warning = Some(match warning {
+            Some(existing) => format!("{existing} {note}"),
+            None => note.into(),
+        });
+    }
     let mut stats_out = (*stats).clone();
     if hide_mempool_times {
         stats_out.oldest = 0;
@@ -603,11 +608,12 @@ pub async fn mempool_base(state: &AppState, filter: &str) -> Result<Arc<MempoolB
     if !cacheable || transient {
         return Ok(base);
     }
-    state.cache.insert(
+    state.cache.insert_current(
         CacheKey::MempoolBase,
         base.clone(),
         base.txs.len() * 512 + 1024,
         Duration::from_secs(5),
+        generation,
     );
     Ok(base)
 }
@@ -618,6 +624,7 @@ pub async fn mempool_view(
     order: &str,
     filter: &str,
     page: usize,
+    limit: usize,
 ) -> Result<MempoolView, RpcError> {
     let filter_norm = filter.trim().to_ascii_lowercase();
     let base = mempool_base(state, &filter_norm).await?;
@@ -630,24 +637,30 @@ pub async fn mempool_view(
         "asc" | "desc" => order,
         _ => "desc",
     };
-    let offset = page.saturating_mul(MAX_MEMPOOL_TXS);
-    if page > 0 && offset >= base.loaded_hashes {
+    let offset = page.saturating_mul(limit);
+    if page > 0 && offset >= base.txs.len() {
         return Err(RpcError::NotFound);
     }
     let mut txs = base.txs.clone();
 
+    let missing = |tx: &MempoolTxView| match sort_norm {
+        "fee" => tx.fee_atomic.is_none(),
+        "size" => tx.size.is_none(),
+        "time" => tx.received_timestamp.is_none(),
+        _ => tx.fee_per_byte.is_none(),
+    };
     txs.sort_by(|a, b| {
+        if missing(a) != missing(b) {
+            return missing(a).cmp(&missing(b));
+        }
         let cmp = match sort_norm {
-            "fee" => a
-                .fee_atomic
-                .parse::<u64>()
-                .unwrap_or(0)
-                .cmp(&b.fee_atomic.parse::<u64>().unwrap_or(0)),
+            "fee" => {
+                let amount =
+                    |tx: &MempoolTxView| tx.fee_atomic.as_ref().and_then(|v| v.parse::<u64>().ok());
+                amount(a).cmp(&amount(b))
+            }
             "size" => a.size.cmp(&b.size),
-            "time" => a
-                .received_timestamp
-                .unwrap_or(0)
-                .cmp(&b.received_timestamp.unwrap_or(0)),
+            "time" => a.received_timestamp.cmp(&b.received_timestamp),
             _ => a
                 .fee_per_byte
                 .partial_cmp(&b.fee_per_byte)
@@ -660,7 +673,7 @@ pub async fn mempool_view(
         };
         cmp.then_with(|| a.hash.cmp(&b.hash))
     });
-    let txs = txs.into_iter().skip(offset).take(MAX_MEMPOOL_TXS).collect();
+    let txs = txs.into_iter().skip(offset).take(limit).collect();
 
     Ok(MempoolView {
         page,
@@ -669,7 +682,8 @@ pub async fn mempool_view(
         stats: base.stats.clone(),
         total_hashes: base.total_hashes,
         fetched_txs: base.fetched_txs,
-        truncated: base.loaded_hashes > MAX_MEMPOOL_TXS,
+        pages: base.txs.len().div_ceil(limit),
+        pending_txs: base.txs.len(),
         sort: sort_norm.to_string(),
         order: order_norm.to_string(),
         filter: filter_norm,

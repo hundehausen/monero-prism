@@ -1,7 +1,7 @@
 use super::*;
 use crate::cache::CacheKey;
 
-async fn get_json(base: &str, path: &str) -> Value {
+pub(super) async fn get_json(base: &str, path: &str) -> Value {
     let response = rpc::http_client_builder()
         .build()
         .unwrap()
@@ -230,6 +230,70 @@ async fn fallback_skips_wrong_network_and_does_not_retry_auth_failures() {
 }
 
 #[tokio::test]
+async fn tip_change_during_pool_load_prevents_stale_snapshot() {
+    let cache = Arc::new(std::sync::OnceLock::<Arc<crate::cache::Cache>>::new());
+    let shared = cache.clone();
+    let daemon = serve(
+        Router::new()
+            .route(
+                "/get_transaction_pool_stats",
+                post(|| async { Json(json!({"status":"OK","pool_stats":{"txs_total":0}})) }),
+            )
+            .route(
+                "/get_transaction_pool_hashes",
+                post(move || {
+                    shared.get().unwrap().invalidate_chain(false);
+                    async { Json(json!({"status":"OK","tx_hashes":[]})) }
+                }),
+            ),
+    )
+    .await;
+    let app = state(daemon, false);
+    assert!(cache.set(app.cache.clone()).is_ok());
+    let snapshot = chain::mempool_base(&app, "").await.unwrap();
+    assert!(snapshot.warning.is_none());
+    assert!(
+        app.cache
+            .get::<chain::MempoolBase>(&CacheKey::MempoolBase)
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn unavailable_pool_fees_are_null_and_sort_last() {
+    let daemon = serve(Router::new()
+        .route("/get_transaction_pool_stats",post(|| async {
+            Json(json!({"status":"OK","pool_stats":{"txs_total":2}}))
+        }))
+        .route("/get_transaction_pool_hashes",post(|| async {
+            Json(json!({"status":"OK","tx_hashes":["a".repeat(64),"b".repeat(64)]}))
+        }))
+        .route("/get_transactions",post(|| async {
+            Json(json!({"status":"OK","txs":[
+                {"tx_hash":"a".repeat(64),"in_pool":true},
+                {"tx_hash":"b".repeat(64),"in_pool":true,"as_hex":format!("010001ff00010102{}00", "01".repeat(32))}
+            ]}))
+        }))).await;
+    let base = serve(build_router(state(daemon, false))).await;
+    for sort in ["fee", "fee_rate", "size"] {
+        for order in ["asc", "desc"] {
+            let result = get_json(&base, &format!("mempool?sort={sort}&order={order}")).await;
+            assert!(result["warning"].is_string());
+            assert_eq!(result["txs"][0]["fee_atomic"], "0");
+            for key in [
+                "fee_atomic",
+                "fee_xmr",
+                "fee_per_byte",
+                "fee_per_kb_xmr",
+                "size",
+            ] {
+                assert_eq!(result["txs"][1].get(key), Some(&Value::Null));
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn cached_confirmations_advance_and_same_height_reorg_evicts_history() {
     let calls = Arc::new(AtomicUsize::new(0));
     let count = calls.clone();
@@ -294,6 +358,16 @@ async fn emission_counts_only_the_last_25_blocks_and_skips_public_nodes() {
         let spec = get_json(&base, "openapi.json").await;
         assert_eq!(spec["info"]["version"], VERSION);
         assert!(spec["paths"]["/api/v1/tx/{hash}/status"]["get"].is_object());
+        let pool = &spec["paths"]["/api/v1/mempool"]["get"]["responses"]["200"]["content"]["application/json"]
+            ["schema"]["properties"];
+        assert_eq!(
+            pool["txs"]["items"]["properties"]
+                .get("received_timestamp")
+                .is_none(),
+            public
+        );
+        assert_eq!(pool["stats"]["properties"].get("oldest").is_none(), public);
+        assert_eq!(pool["stats"]["properties"]["fee_atomic"]["type"], "string");
         assert!(!spec["paths"].to_string().contains("/tools/"));
         let features = get_json(&base, "capabilities").await;
         assert_eq!(features["mempool_times"], !public);

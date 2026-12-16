@@ -773,7 +773,7 @@ pub async fn page_mempool(
         return bad_page(&state, "Invalid filter", "Enter a hexadecimal hash prefix.")
             .into_response();
     }
-    match chain::mempool_view(&state, sort, order, filter, page).await {
+    match chain::mempool_view(&state, sort, order, filter, page, chain::MAX_MEMPOOL_TXS).await {
         Ok(view) => design::mempool_page(
             &view,
             network,
@@ -1161,10 +1161,10 @@ async fn decode_outputs_inner(
         ),
         e => rpc_failure(state, &e),
     })?;
-    let parsed = crypto::parse_tx_rpc(&rpc_tx).map_err(|message| {
+    let parsed = crypto::verified_tx(&rpc_tx, &tx_hash).map_err(|message| {
         ToolFailure::on_form(
             StatusCode::SERVICE_UNAVAILABLE,
-            format!("The node returned transaction data that could not be decoded: {message}."),
+            format!("Could not verify the node's transaction data: {message}."),
         )
     })?;
     let mut result = crypto::decode_outputs(&parsed, &tx_hash, &address, &view_key.0, expected)
@@ -1240,10 +1240,10 @@ async fn prove_payment_inner(
         ),
         e => rpc_failure(state, &e),
     })?;
-    let parsed = crypto::parse_tx_rpc(&rpc_tx).map_err(|message| {
+    let parsed = crypto::verified_tx(&rpc_tx, &tx_hash).map_err(|message| {
         ToolFailure::on_form(
             StatusCode::SERVICE_UNAVAILABLE,
-            format!("The node returned transaction data that could not be decoded: {message}."),
+            format!("Could not verify the node's transaction data: {message}."),
         )
     })?;
     let mut result = crypto::prove_payment(&parsed, &tx_hash, &address, tx_key_input, expected)

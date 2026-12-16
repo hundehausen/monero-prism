@@ -1,7 +1,83 @@
 use crate::config::VERSION;
 use serde_json::{Value, json};
 
+fn object(fields: &[(&str, &str)]) -> Value {
+    let mut properties = json!({});
+    for &(kind, names) in fields {
+        for name in names.split_whitespace() {
+            properties[name] = match kind.strip_suffix('?') {
+                Some(ty) => json!({"type":[ty,"null"]}),
+                None => json!({"type":kind}),
+            };
+        }
+    }
+    json!({"type":"object","properties":properties})
+}
+
+fn array(items: Value) -> Value {
+    json!({"type":"array","items":items})
+}
+
 pub fn document(hide_times: bool) -> Value {
+    let header = object(&[
+        (
+            "integer",
+            "height timestamp age_seconds num_txes block_size block_weight major_version minor_version nonce depth",
+        ),
+        (
+            "string",
+            "hash prev_hash timestamp_utc age_display reward_atomic reward_xmr difficulty cumulative_difficulty",
+        ),
+        ("boolean", "orphan_status"),
+    ]);
+    let tx_summary = object(&[
+        ("string", "hash"),
+        ("integer", "version size"),
+        (
+            "integer?",
+            "inputs outputs ring_size confirmations block_height timestamp",
+        ),
+        ("string?", "fee_atomic fee_xmr rct_type"),
+        ("boolean", "coinbase in_pool double_spend_seen"),
+    ]);
+    let member = object(&[
+        ("integer", "index"),
+        ("integer?", "height age_blocks"),
+        ("string?", "age_time txid key"),
+        ("boolean?", "unlocked"),
+    ]);
+    let mut input = object(&[
+        ("boolean", "coinbase"),
+        ("integer?", "height"),
+        ("string", "amount_atomic"),
+        ("string?", "key_image"),
+    ]);
+    for key in ["key_offsets", "ring_indices"] {
+        input["properties"][key] = array(json!({"type":"integer"}));
+    }
+    input["properties"]["ring_members"] = array(member.clone());
+    let mut pending = object(&[
+        ("string", "hash"),
+        ("string?", "fee_atomic fee_xmr fee_per_kb_xmr"),
+        ("number?", "fee_per_byte"),
+        ("integer?", "size inputs outputs ring_size"),
+        ("boolean", "double_spend_seen in_pool"),
+    ]);
+    let mut pool = object(&[
+        (
+            "integer",
+            "bytes_max bytes_med bytes_min bytes_total histo_98pc num_10m num_double_spends num_failing num_not_relayed txs_total",
+        ),
+        ("string", "fee_atomic fee_xmr"),
+    ]);
+    pool["properties"]["histo"] = array(object(&[("integer", "bytes txs")]));
+    if !hide_times {
+        pool["properties"]["oldest"] = json!({"type":"integer"});
+        for key in ["received_timestamp", "age_seconds"] {
+            pending["properties"][key] = json!({"type":["integer","null"]});
+        }
+        pending["properties"]["age_display"] = json!({"type":["string","null"]});
+    }
     let mut paths = json!({});
     for (path, summary, query, fields) in [
         ("height", "Current top block", "", "height hash network"),
@@ -9,20 +85,20 @@ pub fn document(hide_times: bool) -> Value {
             "networkinfo",
             "Network and available node statistics",
             "",
-            "network height top_hash difficulty hashrate_hps",
+            "network height top_hash difficulty hashrate_hps explorer_version tip_timestamp tip_age_display hashrate_display block_reward_atomic block_reward_xmr block_size block_weight target_block_time tx_count database_size database_size_display synchronized busy_syncing offline restricted unrestricted_available incoming_connections outgoing_connections peer_count node_version mempool_txs mempool_bytes mempool_fee_atomic mempool_fee_xmr mempool_oldest_timestamp mempool_oldest_age fee_base_per_byte fee_base_xmr_per_kb fee_tiers",
         ),
         (
             "capabilities",
             "Enabled explorer features",
             "",
-            "api version tools mempool_times mempool_page_size chart_windows private_search csv",
+            "api version tools mempool_times mempool_page_size mempool_max_fetch chart_windows private_search csv",
         ),
         ("version", "Explorer and API versions", "", "explorer api"),
         (
             "feeestimate",
             "Node rates per byte",
             "",
-            "base_per_byte_atomic fees quantization_mask",
+            "base_per_byte_atomic base_xmr_per_kb fees quantization_mask",
         ),
         (
             "fees",
@@ -65,7 +141,7 @@ pub fn document(hide_times: bool) -> Value {
             "block/{id}",
             "Block by height or hash",
             "",
-            "header txs tx_count",
+            "header txs tx_count prev_height next_height miner_tx_hash raw_available raw_size_bytes unavailable_note",
         ),
         (
             "rawblock/{id}",
@@ -77,7 +153,7 @@ pub fn document(hide_times: bool) -> Value {
             "tx/{hash}",
             "Transaction details",
             "",
-            "hash inputs outputs in_pool confirmations",
+            "hash inputs outputs in_pool confirmations block_height block_timestamp timestamp_utc double_spend_seen size weight fee_atomic fee_xmr version unlock_time rct_type rct_type_code coinbase extra_hex extra_fields tx_pubkey additional_pubkeys payment_id encrypted_payment_id pruned_partial raw_available ring_lookup_available ring_lookup_note",
         ),
         (
             "tx/{hash}/status",
@@ -95,19 +171,19 @@ pub fn document(hide_times: bool) -> Value {
             "transactions",
             "One block, by height or tip-relative page",
             "height page offset limit",
-            "txs block_height next_offset total",
+            "txs network block_hash block_height next_offset total page offset limit",
         ),
         (
             "rawtransaction/{hash}",
             "Raw transaction hex",
             "",
-            "tx_hash raw confirmations",
+            "tx_hash raw confirmations in_pool block_height",
         ),
         (
             "mempool",
             "Sort all loaded matching pending transactions",
             "page q sort order limit",
-            "page pages stats txs matched_hashes loaded_hashes truncated",
+            "page pages limit has_more stats txs total_hashes matched_hashes loaded_hashes fetched_txs pending_txs returned_txs truncated sort order filter received_time_available warning",
         ),
         (
             "search/{query}",
@@ -135,7 +211,7 @@ pub fn document(hide_times: bool) -> Value {
                     json!({"type":"integer","minimum":1,"maximum":crate::fees::MAX_WEIGHT,"default":1500})
                 }
                 "limit" => {
-                    json!({"type":"integer","minimum":1,"maximum":if path=="mempool" {250}else{50}})
+                    json!({"type":"integer","minimum":1,"maximum":if path=="mempool" {crate::chain::MAX_MEMPOOL_TXS}else{50},"default":if path=="mempool" {crate::chain::MAX_MEMPOOL_TXS}else{25}})
                 }
                 "q" => json!({"type":"string","pattern":"^[a-fA-F0-9]{0,64}$"}),
                 "order" => json!({"type":"string","enum":["asc","desc"]}),
@@ -149,6 +225,43 @@ pub fn document(hide_times: bool) -> Value {
         let mut properties = json!({});
         for field in fields.split_whitespace() {
             let ty = match field {
+                "version" if path == "tx/{hash}" => "integer",
+                "tip_timestamp"
+                | "block_size"
+                | "block_weight"
+                | "target_block_time"
+                | "database_size"
+                | "incoming_connections"
+                | "outgoing_connections"
+                | "peer_count"
+                | "mempool_txs"
+                | "mempool_bytes"
+                | "mempool_oldest_timestamp"
+                | "mempool_max_fetch"
+                | "prev_height"
+                | "next_height"
+                | "raw_size_bytes"
+                | "block_timestamp"
+                | "size"
+                | "unlock_time"
+                | "rct_type_code"
+                | "offset"
+                | "total_hashes"
+                | "fetched_txs"
+                | "pending_txs"
+                | "returned_txs" => "integer",
+                "synchronized"
+                | "busy_syncing"
+                | "offline"
+                | "restricted"
+                | "unrestricted_available"
+                | "raw_available"
+                | "coinbase"
+                | "pruned_partial"
+                | "ring_lookup_available"
+                | "has_more"
+                | "received_time_available" => "boolean",
+                "fee_tiers" | "extra_fields" | "additional_pubkeys" => "array",
                 "blocks" if path != "stats" => "array",
                 "mempool_page_size"
                 | "empty_blocks"
@@ -181,8 +294,37 @@ pub fn document(hide_times: bool) -> Value {
                 _ => "string",
             };
             properties[field] = json!({"type":[ty,"null"]});
+            match field {
+                "header" => properties[field] = header.clone(),
+                "stats" => properties[field] = pool.clone(),
+                "summary" => {
+                    properties[field] = object(&[
+                        ("string", "network transactions rewards_xmr"),
+                        ("integer", "blocks empty_blocks current_weight_limit"),
+                        ("integer?", "start end"),
+                        (
+                            "number?",
+                            "transactions_per_second empty_percent difficulty_change_percent",
+                        ),
+                    ])
+                }
+                _ => {}
+            }
             if ty == "array" {
                 properties[field]["items"] = match field {
+                    "blocks" => header.clone(),
+                    "txs" if path == "mempool" => pending.clone(),
+                    "txs" => tx_summary.clone(),
+                    "additional_pubkeys" => json!({"type":"string"}),
+                    "extra_fields" => object(&[("string", "kind value")]),
+                    "outputs" => object(&[
+                        ("integer", "index"),
+                        ("integer?", "view_tag"),
+                        ("string?", "amount_atomic amount_xmr"),
+                        ("boolean", "amount_known"),
+                        ("string", "public_key"),
+                    ]),
+                    "fees" | "fee_tiers" => object(&[("string", "per_byte_atomic xmr_per_kb")]),
                     "chart_windows" => json!({"type":"integer"}),
                     "points" => json!({"type":"object","properties":{
                         "height":{"type":"integer"},"timestamp":{"type":"integer"},"interval_seconds":{"type":["integer","null"]},
@@ -194,10 +336,11 @@ pub fn document(hide_times: bool) -> Value {
                     }}),
                     "inputs" if path.ends_with("/rings") => json!({"type":"object","properties":{
                         "input":{"type":"integer"},"indices":{"type":"array","items":{"type":"integer"}},
-                        "members":{"type":"array","items":{"type":"object"}},
+                        "members":{"type":"array","items":member},
                         "age_blocks_at_inclusion":{"type":"array","items":{"type":["integer","null"]}}
                     }}),
-                    _ => json!({"type":"object"}),
+                    "inputs" => input.clone(),
+                    _ => unreachable!("missing array schema for {field}"),
                 };
             }
         }

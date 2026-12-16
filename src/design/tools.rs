@@ -217,10 +217,6 @@ pub fn decode_result_page(result: &DecodeResult, network: Option<Node>) -> HtmlP
             .outputs
             .iter()
             .any(|out| out.matched && !out.amount_verified);
-    let conf_sub = result
-        .confirmations
-        .map(|c| format!("{c} confirmations"))
-        .unwrap_or_default();
     let content = html! {
         div class="page-head" {
             div {
@@ -236,7 +232,7 @@ pub fn decode_result_page(result: &DecodeResult, network: Option<Node>) -> HtmlP
             (stat("Matched outputs", &result.matched_count.to_string(), Some(&format!("of {}", result.outputs.len()))))
             (stat(if incomplete { "Verified subtotal" } else { "Total received" }, &format!("{} XMR", result.total_xmr), Some(&format!("{} Piconero", commas_str(&result.total_atomic)))))
             (stat("Address type", &result.address_type, Some(&result.network)))
-            (stat("Status", if result.in_pool { "mempool" } else { "confirmed" }, if conf_sub.is_empty() { None } else { Some(conf_sub.as_str()) }))
+            (confirmation_stat(result.in_pool, result.confirmations))
         }
         @if result.tx_pubkey.is_none() {
             p class="notice warn" { "Missing transaction public key. Public amounts are visible, but ownership is unknown unless an additional key matches." }
@@ -298,6 +294,16 @@ pub fn decode_result_page(result: &DecodeResult, network: Option<Node>) -> HtmlP
     HtmlPage::ok(layout("Decode outputs", network, "tools", true, content))
 }
 
+fn confirmation_stat(in_pool: bool, count: Option<u64>) -> Html {
+    if in_pool {
+        stat("Confirmations", "0", Some("in mempool"))
+    } else if let Some(n) = count.filter(|&n| n > 0) {
+        stat("Confirmations", &n.to_string(), Some("confirmed"))
+    } else {
+        stat("Confirmations", "Unknown", None)
+    }
+}
+
 pub fn prove_result_page(result: &ProveResult, network: Option<Node>) -> HtmlPage {
     let content = html! {
         div class="page-head" {
@@ -321,7 +327,7 @@ pub fn prove_result_page(result: &ProveResult, network: Option<Node>) -> HtmlPag
         div class="stat-grid" {
             (stat("Total", &format!("{} XMR", result.total_xmr), Some(&format!("{} Piconero", commas_str(&result.total_atomic)))))
             (stat("Matched outputs", &result.outputs.len().to_string(), None))
-            (stat("Confirmations", &result.confirmations.map(|c| c.to_string()).unwrap_or_else(|| "0".into()), Some(if result.in_pool { "in mempool" } else { "confirmed" })))
+            (confirmation_stat(result.in_pool, result.confirmations))
             (stat("Address type", &result.address_type, Some(&result.network)))
         }
         section class="panel" {
@@ -335,8 +341,10 @@ pub fn prove_result_page(result: &ProveResult, network: Option<Node>) -> HtmlPag
                 dd {
                     @if let Some(h) = result.block_height {
                         a class="mono" href=(theme::link(format!("/block/{h}"))) { "#" (h) }
-                    } @else {
+                    } @else if result.in_pool {
                         "mempool"
+                    } @else {
+                        "Unknown"
                     }
                 }
                 @if result.double_spend_seen {

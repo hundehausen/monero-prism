@@ -110,6 +110,49 @@ async fn basic_requires_opt_in_and_bad_credentials_stop_at_401() {
 }
 
 #[tokio::test]
+#[ignore = "requires a monerod configured via MONEROD_*"]
+async fn live_rpc_transaction_identity() {
+    use monero::blockdata::transaction::TransactionPrefix;
+    use monero::consensus::encode::deserialize_partial;
+    use monero::cryptonote::hash::Hash;
+    use monero::util::ringct::RctSigBase;
+
+    let app = AppState::new(Config::from_env().unwrap()).unwrap();
+    let info = app.rpc.get_info().await.unwrap();
+    let block = app
+        .rpc
+        .get_block(rpc::BlockRef::Height(chain::top_height(&info)))
+        .await
+        .unwrap();
+    let miner = block
+        .miner_tx_hash
+        .as_ref()
+        .or(block.block_header.miner_tx_hash.as_ref())
+        .unwrap();
+    for hash in std::iter::once(miner).chain(block.tx_hashes.iter().take(3)) {
+        let tx = app.rpc.get_tx(hash).await.unwrap();
+        let parsed = crypto::verified_tx(&tx, hash).unwrap();
+        if parsed.partial || parsed.prefix().version.0 != 2 || crypto::is_coinbase(parsed.prefix())
+        {
+            continue;
+        }
+        let bytes = hex::decode(crypto::raw_tx_hex(&tx).unwrap()).unwrap();
+        let (prefix, offset) = deserialize_partial::<TransactionPrefix>(&bytes).unwrap();
+        let mut proof = &bytes[offset..];
+        RctSigBase::consensus_decode(&mut proof, prefix.inputs.len(), prefix.outputs.len())
+            .unwrap();
+        let mut pruned = rpc::TxRpc {
+            pruned_as_hex: hex::encode(&bytes[..bytes.len() - proof.len()]),
+            prunable_hash: hex::encode(Hash::new(proof).to_bytes()),
+            ..Default::default()
+        };
+        assert!(crypto::verified_tx(&pruned, hash).unwrap().partial);
+        pruned.prunable_hash = "0".repeat(64);
+        assert!(crypto::verified_tx(&pruned, hash).is_err());
+    }
+}
+
+#[tokio::test]
 #[ignore = "requires an authenticated monerod configured via MONEROD_*"]
 async fn live_digest_concurrent_rpc() {
     let cfg = Config::from_env().unwrap();
@@ -205,6 +248,11 @@ async fn cold_info_requests_share_one_call_and_optional_failures_are_nullable() 
     assert_eq!(count.load(Ordering::SeqCst), 1);
     let view = chain::network_view(&app).await.unwrap();
     assert_eq!(view.mempool_txs, 3);
+    assert!(
+        view.peer_count.is_none()
+            && view.incoming_connections.is_none()
+            && view.outgoing_connections.is_none()
+    );
     assert!(view.fee_base_per_byte.is_none() && view.mempool_bytes.is_none());
 }
 
@@ -497,15 +545,15 @@ async fn mempool_filters_hashes_before_loading_and_excludes_mined_transactions()
     )
     .await;
     let app = state(daemon, false);
-    let later = chain::mempool_view(&app, "fee", "desc", "", 1)
+    let later = chain::mempool_view(&app, "fee", "desc", "", 1, 250)
         .await
         .unwrap();
     assert_eq!(later.fetched_txs, 252);
     assert_eq!(later.loaded_hashes, 252);
-    assert!(later.truncated);
+    assert_eq!(later.pages, 2);
     assert_eq!(later.txs.len(), 1);
     assert_eq!(later.txs[0].hash, "a".repeat(64));
-    let view = chain::mempool_view(&app, "time", "desc", "A", 0)
+    let view = chain::mempool_view(&app, "time", "desc", "A", 0, 250)
         .await
         .unwrap();
     assert_eq!(
@@ -518,7 +566,8 @@ async fn mempool_filters_hashes_before_loading_and_excludes_mined_transactions()
         (252, 2, 2, 1)
     );
     assert_eq!(view.fetched_txs, 2);
-    assert!(!view.truncated && !view.received_time_available);
+    assert_eq!(view.pages, 1);
+    assert!(!view.received_time_available);
     assert!(view.txs[0].age_seconds.is_none() && view.warning.is_some());
     let base = serve(build_router(app)).await;
     let client = rpc::http_client_builder().build().unwrap();
@@ -587,7 +636,7 @@ async fn mempool_sorts_all_loaded_transactions_before_paginating() {
     )
     .await;
     let app = state(daemon, false);
-    let first = chain::mempool_view(&app, "time", "desc", "", 0)
+    let first = chain::mempool_view(&app, "time", "desc", "", 0, 250)
         .await
         .unwrap();
     assert_eq!(first.loaded_hashes, 252);
@@ -595,7 +644,7 @@ async fn mempool_sorts_all_loaded_transactions_before_paginating() {
     assert_eq!(first.txs[0].hash, format!("{:064x}", 251));
     assert_eq!(first.txs[1].hash, format!("{:064x}", 250));
     assert!(first.received_time_available);
-    let second = chain::mempool_view(&app, "time", "desc", "", 1)
+    let second = chain::mempool_view(&app, "time", "desc", "", 1, 250)
         .await
         .unwrap();
     assert_eq!(second.txs.len(), 2);
@@ -612,7 +661,13 @@ async fn mempool_sorts_all_loaded_transactions_before_paginating() {
         .text()
         .await
         .unwrap();
-    assert!(html.contains("sorted globally"));
+    assert!(html.contains("sorted across loaded transactions"));
+    let page = explorer::get_json(&base, "mempool?limit=2&page=1&sort=time&order=desc").await;
+    assert_eq!(page["pages"], 126);
+    assert_eq!(page["has_more"], true);
+    assert_eq!(page["truncated"], false);
+    assert_eq!(page["txs"][0]["hash"], format!("{:064x}", 249));
+    assert_eq!(page["txs"][1]["hash"], format!("{:064x}", 248));
     assert!(!html.contains("sorted within each group"));
     assert!(html.contains("Seen"));
     assert!(html.contains(&format!("/tx/{:064x}", 251)));
@@ -676,12 +731,14 @@ async fn mempool_uses_unrestricted_endpoint_for_pool_timestamps() {
     let mut cfg = test_config(restricted, false);
     cfg.unrestricted = Some(config::EndpointConfig { url: extra });
     let app = AppState::new(cfg).unwrap();
-    let view = chain::mempool_view(&app, "time", "desc", "", 0)
+    let cached = app.rpc.get_txs(&["b".repeat(64)]).await.unwrap();
+    assert!(cached[0].received_timestamp.is_none());
+    let view = chain::mempool_view(&app, "time", "desc", "", 0, 250)
         .await
         .unwrap();
     assert!(view.received_time_available);
     assert_eq!(view.txs[0].received_timestamp, Some(1_700_000_000));
-    assert_eq!(restricted_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(restricted_calls.load(Ordering::SeqCst), 1);
     assert_eq!(extra_calls.load(Ordering::SeqCst), 1);
     let page = design::mempool_page(&view, None, false, false);
     assert!(page.body.contains("Seen"));
@@ -840,7 +897,7 @@ async fn missing_hash_list_is_not_an_empty_pool() {
         post(|| async { Json(json!({"status":"OK","pool_stats":{"txs_total":4}})) }),
     ))
     .await;
-    let view = chain::mempool_view(&state(daemon, false), "fee", "desc", "", 0)
+    let view = chain::mempool_view(&state(daemon, false), "fee", "desc", "", 0, 250)
         .await
         .unwrap();
     assert_eq!(view.stats.txs_total, 4);
@@ -935,6 +992,7 @@ async fn public_mode_strips_node_metadata_and_health_telemetry() {
     assert_eq!(health["status"], "ok");
     assert_eq!(health["daemon_ok"], true);
     assert_eq!(health["network"], "mainnet");
+    assert_eq!(health.as_object().unwrap().len(), 3);
     for key in [
         "restricted",
         "unrestricted_available",
@@ -1022,7 +1080,7 @@ async fn hide_mempool_times_removes_timestamps_oldest_and_time_sorting() {
     let mut cfg = test_config(daemon, false);
     cfg.hide_mempool_times = true;
     let app = AppState::new(cfg).unwrap();
-    let view = chain::mempool_view(&app, "time", "desc", "", 0)
+    let view = chain::mempool_view(&app, "time", "desc", "", 0, 250)
         .await
         .unwrap();
     assert_eq!(view.sort, "fee_rate");
@@ -1044,6 +1102,8 @@ async fn hide_mempool_times_removes_timestamps_oldest_and_time_sorting() {
         .await
         .unwrap();
     assert_eq!(mempool["received_time_available"], false);
+    assert_eq!(mempool["stats"]["fee_atomic"], "456");
+    assert_eq!(mempool["stats"]["fee_xmr"], "0.000000000456");
     assert!(mempool["stats"].get("oldest").is_none());
     let tx = &mempool["txs"][0];
     for key in ["received_timestamp", "age_seconds", "age_display"] {

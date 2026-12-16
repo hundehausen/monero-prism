@@ -51,9 +51,10 @@ node details and disables all tools by default. See [configuration](docs/configu
   explicit height or time locks. Opening payment verification pauses refresh.
 - **Fee calculator**: `/fees?weight=1500` compares the node's priority rates,
   rounded up to its fee increment. Select a transaction's fee to use its weight.
-- **Mempool**: filter by hash prefix, then sort all matching pending
-  transactions and browse 250 per page. With an unrestricted RPC endpoint,
-  receive times restore the Seen column and time sorting. Opt into
+- **Mempool**: filter the full hash list by prefix, then sort up to 2,000
+  matching transactions and browse 250 per page. Narrow the prefix if the
+  results are capped. An unrestricted RPC endpoint can supply receive times
+  for the Seen column and time sorting. Opt into
   auto-refresh at `/?live=1` or `/mempool?live=1`.
 - **Network charts**: hashrate, difficulty, tx count, size, weight, reward and block time
   distribution over 25, 100 or 720 blocks, rendered as inline SVG. Use
@@ -80,7 +81,7 @@ node details and disables all tools by default. See [configuration](docs/configu
 - **Read-only API** under `/api/v1`, with an OpenAPI document at
   `/api/v1/openapi.json`. See [docs/api.md](docs/api.md).
 - **Privacy and security by default**: no JavaScript, cookies, access logs or
-  external requests, plus strict CSP and bounded resources. See
+  third-party browser requests, plus strict CSP and resource limits. See
   [docs/security.md](docs/security.md).
 - **Node flexibility**: supports restricted and pruned nodes and optional
   failover to trusted RPC endpoints.
@@ -104,17 +105,7 @@ Select a screenshot to open it at full size.
 - [JSON API](docs/api.md)
 - [Verification tools](docs/tools.md)
 - [Security](docs/security.md)
-
-## Development
-
-```bash
-cargo test
-cargo clippy -- -D warnings
-cargo test --release --locked benchmark_explorer -- --ignored --nocapture
-```
-
-The benchmark times cached header lookups, pruned transaction decoding and
-720-block chart rendering with local fixtures. It needs no running daemon.
+- [Development](docs/development.md): tests, linting and benchmarks
 
 ## License
 

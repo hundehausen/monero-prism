@@ -102,15 +102,47 @@ pub fn parse_tx_hex(raw: &str) -> Result<ParsedTx, String> {
     }
 }
 
-pub fn parse_tx_rpc(rpc: &TxRpc) -> Result<ParsedTx, String> {
-    let candidate = if !rpc.as_hex.trim().is_empty() {
-        &rpc.as_hex
+fn rpc_hex(rpc: &TxRpc) -> Result<&str, String> {
+    if !rpc.as_hex.trim().is_empty() {
+        Ok(&rpc.as_hex)
     } else if !rpc.pruned_as_hex.trim().is_empty() {
-        &rpc.pruned_as_hex
+        Ok(&rpc.pruned_as_hex)
     } else {
-        return Err("raw transaction data is not available on this node".into());
+        Err("raw transaction data is not available on this node".into())
+    }
+}
+
+pub fn parse_tx_rpc(rpc: &TxRpc) -> Result<ParsedTx, String> {
+    parse_tx_hex(rpc_hex(rpc)?)
+}
+
+pub fn verified_tx(rpc: &TxRpc, expected: &str) -> Result<ParsedTx, String> {
+    let parsed = parse_tx_rpc(rpc)?;
+    let hash = match parsed.hash_hex() {
+        Some(hash) => hash,
+        None => {
+            // A pruned v2 transaction still commits to the omitted proof by hash.
+            if parsed.prefix().version.0 != 2
+                || parsed.tx.rct_signatures.sig.is_none()
+                || !crate::format::valid_hash(&rpc.prunable_hash)
+            {
+                return Err("Not enough data to verify the transaction ID".into());
+            }
+            let bytes =
+                hex::decode(clean_hex(rpc_hex(rpc)?)?).map_err(|_| "Invalid pruned transaction")?;
+            let (_, split) = deserialize_partial::<TransactionPrefix>(&bytes)
+                .map_err(|_| "Invalid transaction prefix")?;
+            let mut hashes = Vec::with_capacity(96);
+            hashes.extend(Hash::new(&bytes[..split]).to_bytes());
+            hashes.extend(Hash::new(&bytes[split..]).to_bytes());
+            hashes.extend(hex::decode(&rpc.prunable_hash).map_err(|_| "Invalid prunable hash")?);
+            hex::encode(Hash::new(&hashes).to_bytes())
+        }
     };
-    parse_tx_hex(candidate)
+    if !hash.eq_ignore_ascii_case(expected) {
+        return Err("Transaction data does not match the requested ID".into());
+    }
+    Ok(parsed)
 }
 
 /// Return the full serialized transaction hex when the node provides it.
@@ -1106,6 +1138,21 @@ mod tests {
     }
 
     #[test]
+    fn verification_rejects_mislabeled_or_incomplete_transactions() {
+        let mut rpc = TxRpc {
+            as_hex: format!("010001ff00010102{}00", "01".repeat(32)),
+            ..Default::default()
+        };
+        let hash = parse_tx_rpc(&rpc).unwrap().hash_hex().unwrap();
+        assert!(verified_tx(&rpc, &hash).is_ok());
+        rpc.tx_hash = "a".repeat(64);
+        assert!(verified_tx(&rpc, &rpc.tx_hash).is_err());
+        rpc.as_hex.clear();
+        rpc.pruned_as_hex = include_str!("../tests/fixtures/pruned.hex").trim().into();
+        assert!(verified_tx(&rpc, &rpc.tx_hash).is_err());
+    }
+
+    #[test]
     fn decode_and_prove_standard_ringct() {
         let r = key(3);
         let v = key(5);
@@ -1120,6 +1167,9 @@ mod tests {
         assert!(proof.found);
         assert_eq!(proof.total_atomic, "1234567890123");
         assert_eq!(proof.outputs.len(), 1);
+        let page = crate::design::prove_result_page(&proof, None);
+        assert!(page.body.contains("Unknown"));
+        assert!(!page.body.contains(">confirmed<") && !page.body.contains(">mempool<"));
     }
 
     #[test]

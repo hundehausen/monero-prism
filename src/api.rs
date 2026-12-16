@@ -144,20 +144,8 @@ pub async fn tx_status(State(state): State<AppState>, Path(hash): Path<String>) 
         .get_tx(&hash)
         .await
         .map_err(|e| ApiError::from_rpc(&e))?;
-    let pool = tx.in_pool == Some(true);
-    let height = tx.block_height.filter(|_| !pool);
-    let confirmations = match (pool, tx.confirmations, height) {
-        (true, _, _) => Some(0),
-        (_, None, Some(h)) => state
-            .rpc
-            .get_info()
-            .await
-            .ok()
-            .and_then(|i| i.height.checked_sub(h)),
-        (_, count, _) => count,
-    };
     Ok(json_ok(
-        json!({"hash":hash,"in_pool":tx.in_pool,"block_height":height,"confirmations":confirmations,"double_spend_seen":tx.double_spend_seen}),
+        json!({"hash":hash,"in_pool":tx.in_pool,"block_height":tx.block_height,"confirmations":tx.confirmations,"double_spend_seen":tx.double_spend_seen}),
     ))
 }
 
@@ -249,7 +237,7 @@ pub async fn emission(State(state): State<AppState>) -> ApiResult {
 pub async fn capabilities(State(state): State<AppState>) -> ApiResult {
     Ok(json_ok(
         json!({"api":"v1","version":VERSION,"tools":!state.cfg.disable_tools,
-        "mempool_times":!state.cfg.hide_mempool_times,"mempool_page_size":chain::MAX_MEMPOOL_TXS,
+        "mempool_times":!state.cfg.hide_mempool_times,"mempool_page_size":chain::MAX_MEMPOOL_TXS,"mempool_max_fetch":chain::MAX_MEMPOOL_FETCH,
         "chart_windows":crate::stats::RANGES,"private_search":true,"csv":true}),
     ))
 }
@@ -471,7 +459,8 @@ pub async fn mempool(
     State(state): State<AppState>,
     Query(q): Query<HashMap<String, String>>,
 ) -> ApiResult {
-    let limit = parse_limit(&q, 250, 250)? as usize;
+    let max = chain::MAX_MEMPOOL_TXS as u64;
+    let limit = parse_limit(&q, max, max)? as usize;
     let sort = q.get("sort").map(|s| s.as_str()).unwrap_or("fee_rate");
     let order = q.get("order").map(|s| s.as_str()).unwrap_or("desc");
     let filter = q.get("q").map(|s| s.as_str()).unwrap_or("");
@@ -492,13 +481,12 @@ pub async fn mempool(
     }
     let page = usize::try_from(parse_u64(&q, "page")?.unwrap_or_default())
         .map_err(|_| ApiError::bad("invalid page"))?;
-    let view = chain::mempool_view(&state, sort, order, filter, page)
+    let view = chain::mempool_view(&state, sort, order, filter, page, limit)
         .await
         .map_err(|e| ApiError::from_rpc(&e))?;
     let txs: Vec<Value> = view
         .txs
         .into_iter()
-        .take(limit)
         .map(|tx| {
             let mut value = serde_json::to_value(tx).unwrap_or_else(|_| json!({}));
             if hide_times && let Some(object) = value.as_object_mut() {
@@ -510,19 +498,30 @@ pub async fn mempool(
         })
         .collect();
     let mut stats = serde_json::to_value(&view.stats).unwrap_or_else(|_| json!({}));
-    if hide_times && let Some(object) = stats.as_object_mut() {
-        object.remove("oldest");
+    if let Some(object) = stats.as_object_mut() {
+        object.remove("fee_total");
+        object.insert("fee_atomic".into(), json!(view.stats.fee_total.to_string()));
+        object.insert(
+            "fee_xmr".into(),
+            json!(format_xmr(view.stats.fee_total.into())),
+        );
+        if hide_times {
+            object.remove("oldest");
+        }
     }
     Ok(json_ok(json!({
         "stats": stats,
         "page": page,
-        "pages": view.loaded_hashes.div_ceil(chain::MAX_MEMPOOL_TXS),
+        "pages": view.pages,
+        "limit": limit,
+        "has_more": page + 1 < view.pages,
+        "pending_txs": view.pending_txs,
         "total_hashes": view.total_hashes,
         "matched_hashes": view.matched_hashes,
         "loaded_hashes": view.loaded_hashes,
         "fetched_txs": view.fetched_txs,
         "returned_txs": txs.len(),
-        "truncated": view.truncated,
+        "truncated": view.loaded_hashes < view.matched_hashes,
         "sort": view.sort,
         "order": view.order,
         "filter": view.filter,
@@ -619,11 +618,8 @@ pub async fn health(State(state): State<AppState>) -> ApiResult {
     if state.cfg.public_mode {
         let mut response = json_ok(json!({
             "status": if daemon_ok { "ok" } else { "unavailable" },
-            "version": VERSION,
             "daemon_ok": daemon_ok,
             "network": network,
-            "height": height,
-            "hashrate": network_difficulty,
         }));
         if !daemon_ok {
             *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;

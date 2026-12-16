@@ -1,7 +1,8 @@
 # Verification tools
 
 Because monero-prism ships zero JavaScript, the verification tools run in Rust
-on the explorer server. They are HTML-only and POST-only.
+on the explorer server. `GET /tools` displays the forms. All checks use
+HTML form submissions via POST.
 
 ## Handling of secrets
 
@@ -34,6 +35,11 @@ spend, or no known spend. This check does not establish ownership.
 
 ## Decode outputs
 
+Both output decoding and payment verification check the returned transaction
+against the requested ID. For pruned RingCT data, Prism needs the hash of the
+omitted proof as well as the prefix and RingCT base. Insufficient data or an
+ID mismatch stops the check. The node still supplies chain and pool status.
+
 Address + private view key → owned outputs and amounts. For a subaddress, use
 the account's root private view key. The explorer checks the main transaction
 public key and any additional key for each output. If a matched amount cannot
@@ -52,7 +58,9 @@ public key in order. A match in the mempool does not imply confirmation.
 
 Print a successful check or save it as a PDF from the browser. The receipt
 includes the check time, address, transaction hash, amounts and confirmation
-status. It records a server-side result and contains no private key.
+status. Prism estimates missing confirmation counts from the block height and
+current tip when possible. Otherwise the receipt shows "Unknown". It records
+a server-side result and contains no private key.
 
 ## Inspect raw transaction
 

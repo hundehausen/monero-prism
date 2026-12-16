@@ -8,7 +8,8 @@ rendered at `/api`. Download the OpenAPI 3.1 document at
 - `GET /api/v1/height` (zero-based tip height, hash and network)
 - `GET /api/v1/capabilities` (tools, mempool timing, page size and chart windows)
 - `GET /api/v1/networkinfo` (unavailable fee and pool statistics are `null`;
-  local-node fields are omitted in public mode)
+  peer and connection counts are omitted on restricted nodes. Public mode
+  omits local-node fields.)
 - `GET /api/v1/feeestimate`
 - `GET /api/v1/fees?weight=1500` (weight 1 to 2,000,000, default 1500).
   Each priority includes a rate per weight unit and a total rounded up
@@ -43,16 +44,20 @@ rendered at `/api`. Download the OpenAPI 3.1 document at
 - `GET /api/v1/rawtransaction/{hash}` (`503` if pruned data unavailable)
 - `GET /api/v1/mempool?page=&sort=&order=&q=&limit=` (sort: `fee_rate`, `fee`, `size`,
   `time`; order: `asc`, `desc`; limit ≤ 250). The hexadecimal prefix `q`
-  applies to the whole hash list. `page` starts at 0. Sorting covers all loaded
-  matching pending transactions, then each page slices 250 results and applies
-  `limit`. Up to 2,000 matching hashes are loaded for sorting; check `warning`
-  when the pool is larger. Use the default limit of 250 to traverse all
-  `pages`. The pool can change between requests. `matched_hashes`,
-  `loaded_hashes`, `fetched_txs` and `returned_txs` count all matches, matches
-  loaded for sorting, fetched transaction records and pending results after the
-  limit, respectively. Missing receive times are `null`; when an unrestricted
-  RPC endpoint is configured it is used for pool lookups so receive times are
-  available. With `MONERO_PRISM_HIDE_MEMPOOL_TIMES=1` (or
+  applies to the whole hash list. `page` starts at 0. `limit` sets the page
+  size (1–250, default 250). Keep it fixed and increment `page` while
+  `has_more` is true. The pool can change between requests.
+
+  `matched_hashes` counts all matches. Only the first 2,000 (`loaded_hashes`)
+  are requested. If `truncated` is true, narrow `q` to see more.
+  `fetched_txs` counts returned records, including any that have since been
+  mined. Prism sorts the remaining `pending_txs` before pagination. `pages`
+  counts those pages and `returned_txs` counts rows on this page.
+  `stats.fee_atomic` and `stats.fee_xmr` cover the entire pool.
+  Undecodable fees are `null`. Partial data gives `null` for full size and
+  fee rates. Unknown values sort last in either direction.
+  Missing receive times are `null`. Prism prefers the unrestricted endpoint
+  for receive times when available. With `MONERO_PRISM_HIDE_MEMPOOL_TIMES=1` (or
   public mode), receive-time fields and the pool `oldest` field are omitted and
   `sort=time` returns `400`. Check `warning` for incomplete results.
 - `GET /api/v1/search/{query}` accepts heights, hashes, UTC dates and UTC
@@ -60,8 +65,9 @@ rendered at `/api`. Download the OpenAPI 3.1 document at
   A timestamp like `2024-02-29T12:30:00Z` finds a nearby block. Miner timestamps
   can go backwards, so time searches are approximate.
 - `GET /api/v1/version`
-- `GET /health` (503 when RPC readiness fails; public mode returns
-  only readiness and network status)
+- `GET /health` (503 when RPC readiness fails; public mode returns only
+  `status`, `daemon_ok` and `network`. Readiness checks RPC availability,
+  not whether the daemon has finished syncing.)
 - `GET /live` (process liveness, independent of RPC)
 
 Amounts use integer strings in Piconero and decimal strings in XMR.

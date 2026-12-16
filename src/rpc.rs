@@ -908,23 +908,27 @@ impl Rpc {
         let mut found: HashMap<String, Arc<TxRpc>> = HashMap::new();
         let mut missing: Vec<String> = vec![];
         let mut seen_missing: HashSet<String> = HashSet::new();
+        let mut pool_endpoint = if pool {
+            self.pool_tx_endpoint().await
+        } else {
+            None
+        };
         for h in hashes {
             let lower = h.to_ascii_lowercase();
             if found.contains_key(&lower) {
                 continue;
             }
-            if let Some(tx) = self.cache.get::<TxRpc>(&CacheKey::Tx(lower.clone())) {
+            if let Some(tx) = self.cache.get::<TxRpc>(&CacheKey::Tx(lower.clone()))
+                && !(pool_endpoint.is_some()
+                    && tx.in_pool == Some(true)
+                    && tx.received_timestamp.is_none())
+            {
                 found.insert(lower, tx);
             } else if seen_missing.insert(lower.clone()) {
                 missing.push(lower);
             }
         }
 
-        let mut pool_endpoint = if pool {
-            self.pool_tx_endpoint().await
-        } else {
-            None
-        };
         for chunk in missing.chunks(TX_CHUNK) {
             let generation = self.cache.generation();
             let body = json!({ "txs_hashes": chunk, "decode_as_json": false });
@@ -950,6 +954,11 @@ impl Rpc {
             };
             for mut tx in result.txs {
                 tx.received_timestamp = tx.received_timestamp.filter(|t| *t > 0);
+                if tx.in_pool == Some(true) {
+                    tx.confirmations = Some(0);
+                    tx.block_height = None;
+                    tx.block_timestamp = None;
+                }
                 if tx.as_hex.is_empty() && !tx.prunable_as_hex.is_empty() {
                     tx.as_hex = std::mem::take(&mut tx.pruned_as_hex);
                     tx.as_hex.push_str(&std::mem::take(&mut tx.prunable_as_hex));
@@ -980,13 +989,16 @@ impl Rpc {
         for h in hashes {
             if let Some(tx) = found.get(&h.to_ascii_lowercase()) {
                 let mut tx = tx.clone();
-                if tx.in_pool == Some(false)
-                    && let Some(h) = tx.block_height
-                    && let Some(depth) = self.depth(h)
-                    && depth >= 60
-                    && tx.confirmations != depth.checked_add(1)
-                {
-                    Arc::make_mut(&mut tx).confirmations = depth.checked_add(1);
+                if tx.in_pool != Some(true) {
+                    let depth = tx.block_height.and_then(|h| self.depth(h));
+                    let count = tx.confirmations.filter(|&n| n > 0);
+                    let confirmations = match depth {
+                        Some(d) if d >= 60 || count.is_none() => d.checked_add(1),
+                        _ => count,
+                    };
+                    if tx.confirmations != confirmations {
+                        Arc::make_mut(&mut tx).confirmations = confirmations;
+                    }
                 }
                 out.push(tx);
             }
