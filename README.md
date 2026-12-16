@@ -7,8 +7,9 @@ The `linux/amd64` Docker image contains one static Rust binary.
 The UI runs without JavaScript, a database or writable storage. Prism reads
 chain data from the `monerod` endpoints you configure.
 
-Built for self-hosters and Monero Suite deployments that want a hardened
-explorer that is safe to expose publicly or as a Tor onion service.
+Built for self-hosters and [Monero Suite](https://github.com/hundehausen/monero-suite)
+deployments that want a hardened explorer that is safe to expose publicly or
+as a Tor onion service.
 
 [![Monero mainnet dashboard with recent blocks, pending transactions and the current base fee](assets/dashboard.png)](assets/dashboard.png)
 
@@ -24,6 +25,46 @@ docker run --rm -p 127.0.0.1:8082:8082 \
   -e MONEROD_RESTRICTED_URL=http://monerod.example:18089 \
   ghcr.io/hundehausen/monero-prism:latest
 ```
+
+Or with Docker Compose, running a local `monerod` next to Prism:
+
+```yaml
+services:
+  monerod:
+    image: ghcr.io/sethforprivacy/simple-monerod:latest
+    restart: unless-stopped
+    command:
+      - --rpc-restricted-bind-ip=0.0.0.0
+      - --rpc-restricted-bind-port=18089
+      - --no-igd
+      - --no-zmq
+      - --enable-dns-blocklist
+      - --ban-list=/home/monero/ban_list.txt
+    volumes:
+      - bitmonero:/home/monero/.bitmonero
+
+  monero-prism:
+    image: ghcr.io/hundehausen/monero-prism:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8082:8082"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      MONEROD_RESTRICTED_URL: http://monerod:18089
+    depends_on:
+      - monerod
+
+volumes:
+  bitmonero:
+```
+
+Save it as `docker-compose.yml` and run `docker compose up -d`. The initial chain
+sync takes time; Prism shows an offline or syncing node until `monerod` catches
+up. The node's restricted RPC is only exposed to the Compose network.
 
 Or from source:
 
