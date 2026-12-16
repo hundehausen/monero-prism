@@ -160,6 +160,7 @@ fn build_router(state: AppState) -> Router {
             "/search",
             get(handlers::page_search).post(handlers::private_search),
         )
+        .route("/monero", get(handlers::monero))
         .route("/instance", get(handlers::instance))
         .route("/share/{kind}/{id}", get(handlers::share))
         .merge(tools)

@@ -4,6 +4,7 @@ pub mod charts;
 pub mod explore;
 pub mod fees;
 mod mempool;
+mod monero;
 pub mod network;
 mod rings;
 pub mod theme;
@@ -14,6 +15,7 @@ mod transaction;
 pub use api::api_docs_page;
 pub use blocks::{altblocks_page, block_page, home_page};
 pub use mempool::mempool_page;
+pub use monero::monero_page;
 pub use tools::{
     ToolError, ToolField, ToolForm, ToolValues, decode_result_page, prove_result_page,
     raw_tx_result_page, tools_error_page, tools_page,
@@ -200,6 +202,8 @@ fn layout_with_search(
                         }
                         (theme::controls(search))
                         span class="footer-links" {
+                            a href=(theme::link("/monero")) { "Monero basics" }
+                            " · "
                             a href=(theme::link("/instance")) { "Privacy & instance" }
                             " · "
                             a href=(theme::link("/api")) { "API" }

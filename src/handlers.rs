@@ -871,6 +871,10 @@ pub async fn private_search(
     .into_response()
 }
 
+pub async fn monero(State(state): State<AppState>) -> design::HtmlPage {
+    design::monero_page(current_node(&state).await, !state.cfg.disable_tools)
+}
+
 pub async fn instance(State(state): State<AppState>) -> design::HtmlPage {
     let info = state.rpc.get_info().await.ok();
     let separate_rpc = state.cfg.unrestricted.is_some() && state.cfg.restricted.is_some();
