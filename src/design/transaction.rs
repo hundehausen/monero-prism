@@ -5,8 +5,16 @@ pub(super) fn tx_detail_body(tx: &TxDetail, tools_enabled: bool, on_chain_page: 
         .fee_atomic
         .as_deref()
         .and_then(|v| v.parse::<u64>().ok())
-        .filter(|_| !tx.pruned_partial && tx.size > 0)
+        .filter(|_| !tx.coinbase && !tx.pruned_partial && tx.size > 0)
         .map(|fee| crate::format::format_xmr(fee as u128 * 1000 / tx.size as u128));
+    let coinbase_reward = if tx.coinbase && !tx.outputs.is_empty() {
+        tx.outputs.iter().try_fold(0u128, |sum, out| {
+            let amount = out.amount_atomic.as_deref()?.parse::<u128>().ok()?;
+            sum.checked_add(amount)
+        })
+    } else {
+        None
+    };
     html! {
         @if tx.pruned_partial {
             p class="notice warn" { "This node returned incomplete transaction data (it may be pruned). Some fields are unavailable." }
@@ -29,11 +37,19 @@ pub(super) fn tx_detail_body(tx: &TxDetail, tools_enabled: bool, on_chain_page: 
                     a href=(theme::link(format!("/block/{h}"))) { (stat("Block", &block_stat, tx.timestamp_utc.as_deref())) }
                 } @else { (stat("Block", &block_stat, None)) }
             }
-            @let fee = stat("Fee (XMR)", tx.fee_xmr.as_deref().unwrap_or("—"), tx.fee_atomic.as_ref().map(|v| format!("{} Piconero",commas_str(v))).as_deref());
-            @if let Some(weight) = tx.weight.filter(|w| !tx.coinbase && (1..=crate::fees::MAX_WEIGHT).contains(w)) {
-                a href=(theme::link(format!("/fees?weight={weight}"))) title="Compare current fees for this weight" { (fee) }
-            } @else { (fee) }
-            @if let Some(rate) = &rate { (stat("Fee rate", rate, Some("XMR / kB"))) }
+            @if tx.coinbase {
+                @if let Some(reward) = coinbase_reward {
+                    (stat("Miner reward (XMR)", &crate::format::format_xmr(reward), Some(&format!("{} Piconero", commas(reward)))))
+                } @else {
+                    (stat("Miner reward (XMR)", "—", None))
+                }
+            } @else {
+                @let fee = stat("Fee (XMR)", tx.fee_xmr.as_deref().unwrap_or("—"), tx.fee_atomic.as_ref().map(|v| format!("{} Piconero",commas_str(v))).as_deref());
+                @if let Some(weight) = tx.weight.filter(|w| (1..=crate::fees::MAX_WEIGHT).contains(w)) {
+                    a href=(theme::link(format!("/fees?weight={weight}"))) title="Compare current fees for this weight" { (fee) }
+                } @else { (fee) }
+                @if let Some(rate) = &rate { (stat("Fee rate", rate, Some("XMR / kB"))) }
+            }
             (stat(if tx.pruned_partial { "Available data" } else { "Size" }, &format!("{} B", tx.size), tx.weight.map(|w| format!("Weight {w}")).as_deref()))
         }
         @if tx.outputs.iter().any(|out| out.amount_xmr.is_none()) {
@@ -360,4 +376,39 @@ fn raw_transaction_result_shows_ring_lookup_note() {
     let page = crate::design::raw_tx_result_page(&detail, None);
     assert!(page.body.contains("Ring member lookup was not performed."));
     assert!(!page.body.contains("unavailable on this node"));
+}
+
+#[test]
+fn coinbase_transaction_shows_reward_instead_of_fee() {
+    let parsed =
+        crate::crypto::parse_tx_hex(include_str!("../../tests/fixtures/pruned.hex")).unwrap();
+    let mut detail = crate::crypto::build_tx_detail(&parsed, None, None, 0);
+    detail.coinbase = true;
+    detail.fee_atomic = Some("0".into());
+    detail.fee_xmr = Some("0".into());
+    detail.outputs = vec![
+        crate::views::TxOutputView {
+            index: 0,
+            amount_atomic: Some("500000000000".into()),
+            amount_xmr: Some("0.5".into()),
+            amount_known: true,
+            public_key: "00".into(),
+            view_tag: None,
+        },
+        crate::views::TxOutputView {
+            index: 1,
+            amount_atomic: Some("100000000000".into()),
+            amount_xmr: Some("0.1".into()),
+            amount_known: true,
+            public_key: "11".into(),
+            view_tag: None,
+        },
+    ];
+    let html = tx_detail_body(&detail, false, true).into_string();
+    assert!(html.contains("Miner reward (XMR)"));
+    assert!(html.contains("0.6"));
+    assert!(html.contains("600,000,000,000 Piconero"));
+    assert!(!html.contains("Fee (XMR)"));
+    assert!(!html.contains("Fee rate"));
+    assert!(!html.contains("/fees?weight="));
 }
