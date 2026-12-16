@@ -2,7 +2,8 @@
 
 # monero-prism
 
-**A self-hosted Monero block explorer in one static Rust binary.**
+**A self-hosted Monero block explorer in a download under 2 MB.**
+The `linux/amd64` Docker image contains one static Rust binary.
 The UI runs without JavaScript, a database or writable storage. Prism reads
 chain data from the `monerod` endpoints you configure.
 
@@ -65,6 +66,8 @@ node details and disables all tools by default. See [configuration](docs/configu
   table, and the selected window can be downloaded as CSV.
 - **Network statistics**: `/stats` shows throughput, empty blocks, weight
   against the current limit, sampled fees and an estimate of mainnet supply.
+  The fee chart samples up to 250 transactions from up to 25 non-empty blocks
+  spaced evenly across the selected 25, 100 or 720 block window.
   `/mining?hashrate=10000` estimates solo block intervals and rewards.
 - **Search**: enter a TXID, block height, block hash or UTC date such as
   `2024-02-29`. Search uses POST to keep the query and result out of the

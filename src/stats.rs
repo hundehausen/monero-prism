@@ -65,14 +65,16 @@ impl Window {
         })
     }
 
+    pub fn elapsed(&self) -> Option<u64> {
+        let start = self.headers.first()?.timestamp;
+        let end = self.headers.last()?.timestamp;
+        end.checked_sub(start).filter(|&t| start > 0 && t > 0)
+    }
+
     pub fn summary(&self) -> Summary {
         let headers = self.headers.as_slice();
         let edges = headers.first().zip(headers.last());
-        let elapsed = edges.and_then(|(a, b)| {
-            b.timestamp
-                .checked_sub(a.timestamp)
-                .filter(|&t| a.timestamp > 0 && t > 0)
-        });
+        let elapsed = self.elapsed();
         let txs = headers.iter().map(|h| u128::from(h.num_txes)).sum::<u128>();
         let tx_after_first = txs - headers.first().map_or(0, |h| h.num_txes as u128);
         let difficulty =
@@ -97,10 +99,47 @@ impl Window {
     }
 
     pub async fn fee_sample(&self, state: &AppState) -> Option<FeeSample> {
-        let h = self.headers.iter().rev().find(|h| h.num_txes > 0)?;
-        let block = state.rpc.get_block(BlockRef::Height(h.height)).await.ok()?;
-        let hashes = &block.tx_hashes[..block.tx_hashes.len().min(250)];
-        let txs = state.rpc.get_txs(hashes).await.ok()?;
+        let nonempty: Vec<_> = self.headers.iter().filter(|h| h.num_txes > 0).collect();
+        let selected: Vec<_> = sample_indices(nonempty.len(), 25)
+            .map(|i| nonempty[i])
+            .collect();
+        let total: u128 = selected.iter().map(|h| u128::from(h.num_txes)).sum();
+        let quota = |n: u128| (n * total.min(250) / total) as usize;
+        let mut offset = 0;
+        let mut hashes = Vec::new();
+        for batch in selected.chunks(5) {
+            let mut tasks = tokio::task::JoinSet::new();
+            for h in batch {
+                // Allocate the sample proportionally so busy blocks contribute more fees.
+                let before = offset;
+                offset += u128::from(h.num_txes);
+                let count = quota(offset) - quota(before);
+                if count == 0 {
+                    continue;
+                }
+                let rpc = state.rpc.clone();
+                let height = h.height;
+                let hash = h.hash.clone();
+                tasks.spawn(async move {
+                    let block = rpc.get_block(BlockRef::Height(height)).await.ok()?;
+                    if block.block_header.height != height || block.block_header.hash != hash {
+                        return None;
+                    }
+                    let sample = sample_indices(block.tx_hashes.len(), count)
+                        .map(|i| block.tx_hashes[i].clone())
+                        .collect::<Vec<_>>();
+                    Some((height, sample))
+                });
+            }
+            while let Some(result) = tasks.join_next().await {
+                if let Ok(Some(sample)) = result {
+                    hashes.push(sample);
+                }
+            }
+        }
+        hashes.sort_unstable_by_key(|(height, _)| *height);
+        let sample: Vec<_> = hashes.into_iter().flat_map(|(_, txs)| txs).collect();
+        let txs = state.rpc.get_txs(&sample).await.ok()?;
         let mut bins = [0; 5];
         let limits = [50_000_000, 100_000_000, 500_000_000, 1_000_000_000];
         for tx in txs {
@@ -110,17 +149,17 @@ impl Window {
                 bins[limits.partition_point(|&b| b <= fee)] += 1;
             }
         }
-        Some(FeeSample {
-            height: h.height,
-            total: h.num_txes,
-            bins,
-        })
+        Some(FeeSample { bins })
     }
 }
 
+// Take the midpoint of each equal-sized slice, or every item for small inputs.
+fn sample_indices(len: usize, limit: usize) -> impl Iterator<Item = usize> {
+    let count = len.min(limit);
+    (0..count).map(move |i| (2 * i + 1) * len / (2 * count))
+}
+
 pub struct FeeSample {
-    pub height: u64,
-    pub total: u64,
     pub bins: [usize; 5],
 }
 

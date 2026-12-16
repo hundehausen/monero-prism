@@ -442,6 +442,57 @@ async fn transaction_tracking_stops_at_maturity_and_uses_inclusion_ages() {
 }
 
 #[tokio::test]
+async fn network_fees_follow_the_selected_window_and_end_height() {
+    let daemon = serve(Router::new()
+        .route("/json_rpc", post(|Json(body): Json<Value>| async move {
+            let result = match body["method"].as_str().unwrap() {
+                "get_info" => json!({"status":"OK","height":900}),
+                "get_block_headers_range" => {
+                    let start = body["params"]["start_height"].as_u64().unwrap();
+                    let end = body["params"]["end_height"].as_u64().unwrap();
+                    let headers: Vec<_> = (start..=end).map(|height| {
+                        let n = match height {
+                            100 => 300,
+                            750 => 2,
+                            795 | 798 | 801 => 1,
+                            _ => 0,
+                        };
+                        json!({"height":height,"num_txes":n})
+                    }).collect();
+                    json!({"status":"OK","headers":headers})
+                }
+                "get_block" => {
+                    let height = body["params"]["height"].as_u64().unwrap();
+                    let n = match height { 100 => 300, 750 => 2, _ => 1 };
+                    let hashes: Vec<_> = (0..n).map(|i|format!("{height:060x}{i:04x}")).collect();
+                    json!({"status":"OK","block_header":{"height":height},"tx_hashes":hashes})
+                }
+                _ => unreachable!(),
+            };
+            Json(json!({"result":result}))
+        }))
+        .route("/get_transactions",post(|Json(body): Json<Value>| async move {
+            let txs: Vec<_> = body["txs_hashes"].as_array().unwrap().iter().map(|hash| json!({
+                "tx_hash":hash,"pruned_as_hex":include_str!("../tests/fixtures/pruned.hex").trim()
+            })).collect();
+            Json(json!({"status":"OK","txs":txs}))
+        }))).await;
+    let base = serve(build_router(state(daemon, false))).await;
+    let client = rpc::http_client_builder().build().unwrap();
+    for (range, fees) in [(25, "2 of 2"), (100, "4 of 4"), (720, "250 of 304")] {
+        let page = client
+            .get(format!("{base}/stats?blocks={range}&end=800"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(page.contains(&format!("{fees} transaction fees sampled")));
+    }
+}
+
+#[tokio::test]
 async fn fees_and_emission_require_complete_data() {
     let daemon = serve(Router::new()
         .route("/json_rpc", post(|Json(body): Json<Value>| async move {

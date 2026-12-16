@@ -723,10 +723,16 @@ pub async fn page_stats(
     };
     let (emission, fees, network) = tokio::join!(
         crate::stats::emission(&state, &w.info),
-        w.fee_sample(&state),
+        tokio::time::timeout(state.cfg.request_timeout / 2, w.fee_sample(&state)),
         node(&state, &w.info)
     );
-    design::network::page(&w, &emission, fees, network, !state.cfg.disable_tools)
+    design::network::page(
+        &w,
+        &emission,
+        fees.ok().flatten(),
+        network,
+        !state.cfg.disable_tools,
+    )
 }
 
 pub async fn page_mining(

@@ -179,6 +179,17 @@ a:hover {
     font-weight: 700;
 }
 
+.window-nav .nav-link {
+    text-align: center;
+}
+
+.window-nav small {
+    display: block;
+    color: var(--muted);
+    font-weight: 400;
+    font-size: 0.78rem;
+}
+
 .search-row {
     padding-top: 0.65rem;
     padding-bottom: 0.85rem;

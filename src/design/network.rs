@@ -3,6 +3,42 @@ use crate::format::{commas, difficulty_value, format_hashrate, format_xmr};
 use crate::stats::{Emission, FeeSample, RANGES, Window};
 use maud::{Html, html};
 
+pub(super) fn window_nav(w: &Window, path: &str, history: &str) -> Html {
+    html! {
+        nav class="nav window-nav" aria-label="Block window" {
+            @for n in RANGES {
+                @let minutes = n * 2;
+                a class=(nav_class(w.range == n)) href=(theme::link(format!("{path}?blocks={n}{history}")))
+                    aria-current=[(w.range == n).then_some("page")] {
+                    (n) " blocks"
+                    small title="Estimated at two minutes per block" {
+                        "≈ "
+                        @if minutes < 60 { (minutes) " min" }
+                        @else {
+                            (minutes / 60) "h"
+                            @if minutes % 60 != 0 { " " (minutes % 60) "m" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn elapsed(w: &Window) -> Html {
+    html! {
+        @if let Some(seconds) = w.elapsed() {
+            " · "
+            @if seconds >= 86400 {
+                (seconds / 3600) "h " (seconds / 60 % 60) "m"
+            } @else {
+                (crate::format::format_duration(seconds))
+            }
+            " elapsed"
+        }
+    }
+}
+
 pub fn sparklines(blocks: &[crate::views::HeaderView]) -> Html {
     if blocks.len() < 2 {
         return html! {};
@@ -50,7 +86,7 @@ fn summary(window: &Window) -> Html {
     }
 }
 
-fn fee_distribution(sample: Option<FeeSample>) -> Html {
+fn fee_distribution(w: &Window, sample: Option<FeeSample>) -> Html {
     let Some(sample) = sample.filter(|s| s.bins.iter().any(|&v| v > 0)) else {
         return html! { p class="empty" { "No transaction fees available in this window." } };
     };
@@ -64,8 +100,8 @@ fn fee_distribution(sample: Option<FeeSample>) -> Html {
     ];
     html! {
         p class="small muted" {
-            "Block " a href=(theme::link(format!("/block/{}",sample.height))) { "#" (sample.height) }
-            " · " (count) " of " (sample.total) " fees in XMR · latest non-empty block in this window"
+            (count) " of " (w.summary().transactions) " transaction fees sampled · "
+            (w.headers.len()) " blocks · XMR"
         }
         @for (label,n) in labels.into_iter().zip(sample.bins) {
             div class="fee-bin" {
@@ -90,14 +126,10 @@ pub fn page(
     let content = html! {
         div class="page-head" {
             div {
-                p class="eyebrow" { (node.name) " · " (commas(first.into())) " to " (commas(end.into())) }
+                p class="eyebrow" { (node.name) " · " (commas(first.into())) " to " (commas(end.into())) (elapsed(w)) }
                 h1 { "Network statistics" }
             }
-            nav class="nav" aria-label="Block window" {
-                @for n in RANGES {
-                    a class=(nav_class(w.range == n)) href=(theme::link(format!("/stats?blocks={n}&end={end}"))) { (n) " blocks" }
-                }
-            }
+            (window_nav(w, "/stats", &format!("&end={end}")))
         }
         (summary(w))
         div class="panel-head small" {
@@ -113,7 +145,7 @@ pub fn page(
                     p class="small muted" { "Last block compared with the current limit. Historical limits may differ." }
                 } @else { p class="empty" { "No block weight limit available." } }
             }))
-            (panel("Transaction fee distribution", fee_distribution(fees)))
+            (panel("Transaction fee distribution", fee_distribution(w, fees)))
             (panel("Tail emission today",html! {
                 @if let Some(supply) = &emission.estimated_supply_xmr {
                     dl class="kv kv-wide" {

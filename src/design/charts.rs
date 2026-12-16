@@ -1,4 +1,4 @@
-use super::{HtmlPage, Node, layout, nav_class, theme};
+use super::{HtmlPage, Node, layout, network, theme};
 use crate::format::{
     commas, difficulty_value, format_bytes, format_duration, format_hashrate, format_utc,
     format_xmr,
@@ -7,7 +7,7 @@ use crate::rpc::BlockHeader;
 use maud::{Html, html};
 use std::fmt::Write;
 
-use crate::stats::{RANGES, Window};
+use crate::stats::Window;
 
 pub fn page(window: &Window, node: Node, tools_enabled: bool) -> HtmlPage {
     let headers = window.headers.as_slice();
@@ -27,12 +27,7 @@ pub fn page(window: &Window, node: Node, tools_enabled: bool) -> HtmlPage {
     let content = html! {
         div class="page-head" {
             h1 { "Network charts" }
-            nav class="nav" aria-label="Window size" {
-                @for n in RANGES {
-                    a class=(nav_class(range == n)) href=(theme::link(format!("/charts?blocks={n}{history}")))
-                        aria-current=[(range == n).then_some("page")] { (n) " blocks" }
-                }
-            }
+            (network::window_nav(window, "/charts", &history))
         }
         @if let Some(first) = headers.first() {
             div class="panel-head" {
@@ -60,6 +55,7 @@ pub fn page(window: &Window, node: Node, tools_enabled: bool) -> HtmlPage {
                 @if first.timestamp > 0 { (format_utc(first.timestamp)) } @else { "Unknown start time" }
                 " to "
                 @if last.timestamp > 0 { (format_utc(last.timestamp)) } @else { "Unknown end time" }
+                (network::elapsed(window))
             }
             div class="panel-head small" {
                 a href=(theme::link(format!("/stats?blocks={range}&end={end}"))) { "Network statistics →" }
